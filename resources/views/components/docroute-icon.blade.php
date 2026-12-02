@@ -12,6 +12,8 @@
         @case('outgoing') <path d="M12 15V3m-4 4 4-4 4 4M4 14v6h16v-6"/> @break
         @case('pending') <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/> @break
         @case('completed') <circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/> @break
+        @case('archive') <path d="M3 4h18v5H3zM5 9v11h14V9m-9 4h4"/> @break
+        @case('view') <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/> @break
         @default <path d="M14 2H5v20h14V7zM14 2v5h5M8 12h8M8 16h6"/>
     @endswitch
 </svg>

@@ -38,6 +38,7 @@
             @if(auth()->user()->isAdmin())
                 <div>
                     <p class="mb-3 px-3 text-xs font-semibold uppercase tracking-widest text-slate-500">Administration</p>
+                    <a href="{{ route('admin.legacy-documents.index') }}" @if(request()->routeIs('admin.legacy-documents.*')) aria-current="page" @endif class="flex items-center gap-3 rounded-lg px-3 py-3 text-sm {{ request()->routeIs('admin.legacy-documents.*') ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-white/10' }}"><x-docroute-icon name="archive" />Legacy Documents</a>
                     @foreach(['users' => ['Users', 'users'], 'departments' => ['Departments', 'building']] as $module => [$label, $icon])
                         <a href="{{ route('admin.'.$module.'.index') }}" @if(request()->routeIs('admin.'.$module.'.*')) aria-current="page" @endif class="flex items-center gap-3 rounded-lg px-3 py-3 text-sm {{ request()->routeIs('admin.'.$module.'.*') ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-white/10' }}"><x-docroute-icon :name="$icon" /><span>{{ $label }}</span></a>
                     @endforeach

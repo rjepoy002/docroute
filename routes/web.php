@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\DepartmentController;
+use App\Http\Controllers\Admin\LegacyDocumentController;
 use App\Http\Controllers\Admin\UserController;
 use App\Http\Controllers\Auth\GoogleOAuthController;
 use App\Http\Controllers\DocumentController;
@@ -42,6 +43,9 @@ Route::middleware(['auth', 'verified', 'active', 'admin', 'profile.complete'])
     ->prefix('admin')
     ->name('admin.')
     ->group(function () {
+        Route::get('legacy-documents', [LegacyDocumentController::class, 'index'])->name('legacy-documents.index');
+        Route::get('legacy-documents/exceptions', [LegacyDocumentController::class, 'exceptions'])->name('legacy-documents.exceptions');
+        Route::get('legacy-documents/{id}', [LegacyDocumentController::class, 'show'])->whereNumber('id')->name('legacy-documents.show');
         Route::resource('departments', DepartmentController::class)->except(['show', 'destroy']);
         Route::resource('users', UserController::class)->except(['show', 'destroy']);
         Route::put('users/{user}/password', [UserController::class, 'password'])
