@@ -70,7 +70,10 @@ class ProfileController extends Controller
                     'password' => 'Administrator accounts cannot be deleted. Use account management to transfer responsibilities.',
                 ])->errorBag('userDeletion');
             }
-            if (Document::where('created_by', $account->id)->exists()
+            if (DB::table('legacy_identity_mappings')->where('user_id', $account->id)->exists()
+                || DB::table('legacy_record_associations')->where('user_id', $account->id)->exists()
+                || DB::table('google_onboarding_requests')->where('user_id', $account->id)->exists()
+                || Document::where('created_by', $account->id)->exists()
                 || DocumentRoute::where('from_user_id', $account->id)->orWhere('to_user_id', $account->id)->exists()
                 || DocumentEvent::where('actor_id', $account->id)->exists()) {
                 throw ValidationException::withMessages([

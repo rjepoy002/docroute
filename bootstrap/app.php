@@ -16,6 +16,7 @@ return Application::configure(basePath: dirname(__DIR__))
     )
 
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->trimStrings(except: ['unlink_confirmation']);
         $middleware->web(append: [
             EnsureAccountIsActive::class,
             AuthenticateSession::class,
@@ -28,5 +29,5 @@ return Application::configure(basePath: dirname(__DIR__))
     })
 
     ->withExceptions(function (Exceptions $exceptions) {
-        //
+        $exceptions->dontFlash(['verification_code']);
     })->create();

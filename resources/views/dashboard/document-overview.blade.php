@@ -6,3 +6,17 @@
         @endforeach
     </div><p class="mt-3 text-xs leading-5 text-slate-500">Completed includes closed documents you created or closed yourself, counted once. Seen documents may still be pending.</p>
 </section>
+<section aria-labelledby="historical-heading" class="mt-8 rounded-xl border border-slate-200 bg-white p-5">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="historical-heading" class="font-semibold text-slate-900">Historical Records</h2>
+        <a href="{{ route('documents.historical') }}" class="text-sm font-medium text-blue-700">View historical records</a>
+    </div>
+    <dl class="mt-4 grid grid-cols-3 gap-4">
+        @foreach(['historical' => 'Total', 'historical_open' => 'Originally open', 'historical_closed' => 'Originally closed'] as $key => $label)
+            <div>
+                <dt class="text-sm text-slate-500">{{ $label }}</dt>
+                <dd class="mt-1 text-xl font-bold tabular-nums text-slate-900">{{ number_format($historicalCounts[$key]) }}</dd>
+            </div>
+        @endforeach
+    </dl>
+</section>

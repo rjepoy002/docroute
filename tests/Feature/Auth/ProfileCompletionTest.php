@@ -77,20 +77,21 @@ class ProfileCompletionTest extends TestCase
         $this->assertDatabaseHas('profile_audits', ['user_id' => $user->id, 'action' => 'profile.completed']);
     }
 
-    public function test_personal_gmail_and_unconfigured_domains_cannot_register(): void
+    public function test_personal_gmail_can_only_enter_restricted_onboarding(): void
     {
         $this->google(null, 'someone@gmail.com');
         config(['onboarding.company_domains' => ['gmail.com']]);
-        $this->get(route('auth.google.callback', ['code' => 'test-code']))->assertRedirect(route('login'))->assertSessionHasErrors('email');
+        $this->get(route('auth.google.callback', ['code' => 'test-code']))->assertRedirect(route('onboarding.profile'));
         $this->assertDatabaseCount('users', 0);
         $this->assertGuest();
+        $this->get(route('documents.index'))->assertRedirect(route('login'));
     }
 
-    public function test_company_onboarding_is_disabled_by_default(): void
+    public function test_empty_company_domain_list_cannot_grant_employee_access(): void
     {
         $this->google();
         config(['onboarding.company_domains' => []]);
-        $this->get(route('auth.google.callback', ['code' => 'test-code']))->assertRedirect(route('login'))->assertSessionHasErrors('email');
+        $this->get(route('auth.google.callback', ['code' => 'test-code']))->assertRedirect(route('onboarding.profile'));
         $this->assertDatabaseCount('users', 0);
     }
 

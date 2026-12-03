@@ -43,7 +43,7 @@ class ProfileCompletionController extends Controller
             abort_unless($user->is_active, 403);
             $action = $user->hasCompleteProfile() ? 'profile.updated' : 'profile.completed';
             $before = $user->only(array_keys($data));
-            $user->forceFill([...$data, 'profile_completed_at' => $user->profile_completed_at ?? now()])->save();
+            $user->forceFill([...$data, 'name' => trim($data['first_name'].' '.$data['last_name']), 'profile_completed_at' => $user->profile_completed_at ?? now()])->save();
             DB::table('profile_audits')->insert([
                 'user_id' => $user->id, 'action' => $action,
                 'changes' => json_encode(['before' => $before, 'after' => $user->only(array_keys($data))]),
@@ -51,7 +51,7 @@ class ProfileCompletionController extends Controller
             ]);
         });
         $request->user()->refresh();
-        $request->session()->forget('profile_suggested_name');
+        $request->session()->forget(['profile_suggested_name', 'legacy_match_tokens', 'legacy_match_profile', 'legacy_match_reset_version']);
 
         return to_route('dashboard');
     }

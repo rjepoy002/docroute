@@ -9,17 +9,54 @@ use App\Models\User;
 use App\Services\ManageAccounts;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password;
+use Illuminate\Validation\ValidationException;
 
 class UserController extends Controller
 {
     public function index(Request $request)
     {
-        $search = $request->validate(['search' => ['nullable', 'string', 'max:100']])['search'] ?? '';
-        $users = User::with('department')->when($search !== '', fn ($query) => $query->where(fn ($query) => $query->where('name', 'like', '%'.$search.'%')->orWhere('email', 'like', '%'.$search.'%')->orWhereHas('department', fn ($query) => $query->where('name', 'like', '%'.$search.'%'))))->orderBy('name')->paginate(15)->withQueryString();
+        $filters = $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'transition' => ['nullable', 'in:legacy,pending,verified,google,inactive,review'],
+            'previous' => ['nullable', 'in:linked,unlinked,conflict,incomplete'],
+        ]);
+        $search = $filters['search'] ?? '';
+        $transition = $filters['transition'] ?? null;
+        $enabled = DB::table('legacy_identity_mappings')->where('legacy_login_enabled', true)->select('user_id');
+        $pending = DB::table('pending_transition_emails')->where('expires_at', '>', now())->select('user_id');
+        $linked = DB::table('legacy_record_associations')->whereIn('status', ['linked', 'confirmed'])->select('reserved_user_id');
+        $conflicts = DB::table('legacy_link_conflicts')->where('status', 'unresolved');
+        $users = User::with('department')->select('users.*')
+            ->selectSub((clone $linked)->whereColumn('reserved_user_id', 'users.id'), 'previous_linked')
+            ->selectSub((clone $conflicts)->selectRaw('COUNT(*)')
+                ->where(fn ($q) => $q->whereColumn('requester_id', 'users.id')->orWhereColumn('holder_id', 'users.id')), 'previous_conflicts')
+            ->selectSub((clone $enabled)->whereColumn('user_id', 'users.id'), 'legacy_enabled')
+            ->selectSub((clone $pending)->whereColumn('user_id', 'users.id'), 'email_pending')
+            ->when($search !== '', fn ($query) => $query->where(fn ($query) => $query->where('name', 'like', '%'.$search.'%')->orWhere('email', 'like', '%'.$search.'%')->orWhereHas('department', fn ($query) => $query->where('name', 'like', '%'.$search.'%'))));
+        match ($transition) {
+            'legacy' => $users->whereIn('users.id', $enabled),
+            'pending' => $users->whereIn('users.id', $pending),
+            'verified' => $users->whereNotNull('email_verified_at')->where('email', 'not like', '%.invalid'),
+            'google' => $users->whereNotNull('google_id'),
+            'inactive' => $users->where('is_active', false),
+            'review' => $users->where('email', 'like', '%.invalid')->whereNotIn('users.id', $enabled),
+            default => null,
+        };
+        match ($filters['previous'] ?? null) {
+            'linked' => $users->whereIn('users.id', $linked),
+            'unlinked' => $users->whereNotIn('users.id', (clone $linked)->whereNotNull('reserved_user_id')),
+            'conflict' => $users->whereExists((clone $conflicts)->where(fn ($q) => $q
+                ->whereColumn('requester_id', 'users.id')->orWhereColumn('holder_id', 'users.id'))),
+            'incomplete' => $users->where(fn ($q) => $q->whereNull('profile_completed_at')->orWhereNull('department_id')
+                ->orWhereRaw("TRIM(name) = ''")->orWhereNull('designation')->orWhereRaw("TRIM(designation) = ''")),
+            default => null,
+        };
+        $users = $users->orderBy('name')->paginate(15)->withQueryString();
 
-        return view('admin.users.index', compact('users', 'search'));
+        return view('admin.users.index', compact('users', 'search', 'transition'));
     }
 
     public function create()
@@ -36,7 +73,17 @@ class UserController extends Controller
 
     public function edit(User $user)
     {
-        return view('admin.users.form', ['user' => $user, 'departments' => Department::where(fn ($query) => $query->where('is_active', true)->orWhere('id', $user->department_id))->orderBy('name')->get()]);
+        $previousAssociations = DB::table('legacy_record_associations as a')->join('legacy_users as l', 'l.id', '=', 'a.legacy_user_id')
+            ->where('a.user_id', $user->id)->orderByDesc('a.id')->get(['a.status', 'a.linked_at', 'a.unlinked_at', 'l.fname', 'l.mname', 'l.lname']);
+        $previousConflicts = DB::table('legacy_link_conflicts')->where('status', 'unresolved')
+            ->where(fn ($q) => $q->where('requester_id', $user->id)->orWhere('holder_id', $user->id))->get();
+        $identity = DB::table('legacy_identity_mappings as m')->join('legacy_users as l', 'l.id', '=', 'm.legacy_user_id')
+            ->where('m.user_id', $user->id)->first(['m.*', 'l.username', 'l.status', 'l.isgroup']);
+        $pending = DB::table('pending_transition_emails')->where('user_id', $user->id)->where('expires_at', '>', now())->value('email');
+
+        return view('admin.users.form', ['user' => $user, 'identity' => $identity, 'pending' => $pending,
+            'previousAssociations' => $previousAssociations, 'previousConflicts' => $previousConflicts,
+            'departments' => Department::where(fn ($query) => $query->where('is_active', true)->orWhere('id', $user->department_id))->orderBy('name')->get()]);
     }
 
     public function update(UserRequest $request, User $user, ManageAccounts $accounts)
@@ -56,11 +103,12 @@ class UserController extends Controller
             $users = User::orderBy('id')->lockForUpdate()->get();
             $actor = $users->firstWhere('id', $request->user()->id);
             abort_unless($actor?->isAdmin() && $actor->is_active, 403);
-            if (! \Illuminate\Support\Facades\Hash::check($data['current_password'], $actor->password)) {
-                throw \Illuminate\Validation\ValidationException::withMessages(['current_password' => 'Password confirmation failed.']);
+            if (! Hash::check($data['current_password'], $actor->password)) {
+                throw ValidationException::withMessages(['current_password' => 'Password confirmation failed.']);
             }
             $account = $users->firstWhere('id', $user->id);
             abort_unless($account, 404);
+            abort_if(str_ends_with($account->email, '@docroute.invalid'), 403);
             $account->password = $data['password'];
             $account->setRememberToken(Str::random(60));
             $account->save();

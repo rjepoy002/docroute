@@ -2,11 +2,13 @@
 
 namespace App\Http\Requests\Auth;
 
+use App\Services\LegacyAuthentication;
 use Illuminate\Auth\Events\Lockout;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -28,8 +30,8 @@ class LoginRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'email' => ['required', 'string', 'email'],
-            'password' => ['required', 'string'],
+            'identifier' => ['required', 'string', 'max:255'],
+            'password' => ['required', 'string', 'max:1024'],
         ];
     }
 
@@ -42,7 +44,27 @@ class LoginRequest extends FormRequest
     {
         $this->ensureIsNotRateLimited();
 
-        if (! Auth::attempt([...$this->only('email', 'password'), 'is_active' => true], $this->boolean('remember'))) {
+        $identifier = mb_strtolower(trim($this->validated('identifier')));
+        $password = $this->validated('password');
+        $remember = $this->boolean('remember');
+        $authenticated = false;
+        if (str_contains($identifier, '@') && ! str_ends_with($identifier, '.invalid')
+            && Validator::make(['email' => $identifier], ['email' => ['email']])->passes()) {
+            $authenticated = Auth::attempt(['email' => $identifier, 'password' => $password, 'is_active' => true], $remember);
+            if ($authenticated) {
+                $this->session()->forget('legacy_login_generation');
+            }
+        } elseif (! str_contains($identifier, '@') && mb_strlen($identifier) <= 25) {
+            $result = app(LegacyAuthentication::class)->attempt($identifier, $password, $remember);
+            if ($result !== null) {
+                [$user, $generation] = $result;
+                Auth::login($user, $remember);
+                $this->session()->put('legacy_login_generation', $generation);
+                $authenticated = true;
+            }
+        }
+
+        if (! $authenticated) {
             RateLimiter::hit($this->throttleKey());
 
             throw ValidationException::withMessages([
@@ -51,6 +73,13 @@ class LoginRequest extends FormRequest
         }
 
         RateLimiter::clear($this->throttleKey());
+    }
+
+    protected function prepareForValidation(): void
+    {
+        if (! $this->has('identifier') && $this->has('email')) {
+            $this->merge(['identifier' => $this->input('email')]);
+        }
     }
 
     /**
@@ -81,6 +110,6 @@ class LoginRequest extends FormRequest
      */
     public function throttleKey(): string
     {
-        return Str::transliterate(Str::lower($this->string('email')).'|'.$this->ip());
+        return Str::transliterate(Str::lower(trim((string) $this->string('identifier'))).'|'.$this->ip());
     }
 }

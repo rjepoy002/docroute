@@ -19,8 +19,7 @@ class DocumentPolicy
 
     public function view(User $user, Document $document): bool
     {
-        return $user->is_active && ($user->isAdmin() || $document->created_by === $user->id
-            || $document->routes()->where(fn ($query) => $query->where('from_user_id', $user->id)->orWhere('to_user_id', $user->id))->exists());
+        return $user->is_active && ($user->isAdmin() || Document::whereKey($document->id)->visibleTo($user)->exists());
     }
 
     public function receive(User $user, Document $document): bool
@@ -45,7 +44,7 @@ class DocumentPolicy
 
     private function owns(User $user, Document $document, string $status): bool
     {
-        return $user->is_active && $document->currentRoute?->to_user_id === $user->id
+        return $user->is_active && $document->legacy_state !== 'review' && $document->currentRoute?->to_user_id === $user->id
             && $document->currentRoute->status === $status;
     }
 }

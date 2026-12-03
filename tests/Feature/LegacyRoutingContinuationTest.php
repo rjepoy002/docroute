@@ -1,0 +1,240 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Department;
+use App\Models\Document;
+use App\Models\User;
+use App\Services\LegacyRecordLinks;
+use App\Support\DocumentOverview;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
+
+class LegacyRoutingContinuationTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Department $department;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->department = Department::create(['name' => 'Operations', 'code' => 'OPS']);
+        foreach ([1, 2, 3] as $id) {
+            $placeholder = User::factory()->create(['is_active' => false, 'department_id' => $this->department->id]);
+            DB::table('legacy_users')->insert([
+                'id' => $id, 'name' => "Historic $id", 'fname' => 'Historic', 'mname' => '', 'lname' => (string) $id,
+                'designation' => 'Employee', 'department' => 'OLD', 'username' => "historic$id", 'isgroup' => (int) ($id === 2), 'status' => 'Inactive',
+            ]);
+            DB::table('legacy_identity_mappings')->insert([
+                'legacy_user_id' => $id, 'user_id' => $placeholder->id, 'state' => $id === 2 ? 'group' : 'unverified',
+            ]);
+        }
+    }
+
+    public function test_replay_resolves_the_terminal_leg_and_preserves_ambiguous_or_broken_histories(): void
+    {
+        $this->archive(1, [['Pending', 1, 2]]);
+        $this->archive(2, [['Pending', 1, 2], ['Received', 1, 2], ['Change Title', 2, 3], ['Pending', 2, 3], ['Received', 2, 3], ['Pending', 3, 1]]);
+        $this->archive(3, [['Pending', 1, 2], ['Declined', 2, 1]]);
+        $this->archive(4, [['Pending', 1, 2], ['Received', 1, 2], ['Closed', 2, 1]], 'closed');
+        $this->archive(5, [['Pending', 1, 2], ['Received', 1, 2], ['Change Title', 2, 3]]);
+        $this->archive(6, [['Pending', 1, 2], ['Pending', 2, 3]]);
+        $this->archive(7, []);
+        $this->archive(8, [['Pending', 1, 2]], 'closed');
+        $doc = $this->archive(9, []);
+        $this->archive(10, []);
+        DB::table('legacy_documents')->where('id', 10)->update(['id_track' => 'legacy-9', 'tracking_conflict' => true]);
+        DB::table('legacy_document_logs')->insert([
+            'id' => 901, 'id_track' => 'legacy-9', 'sender' => 1, 'receiver' => 2,
+            'status' => 'Pending', 'date' => '2024-01-02 08:00:00', 'match_status' => 'ambiguous',
+        ]);
+        DB::table('legacy_log_resolutions')->insert(['legacy_log_id' => 901, 'document_id' => $doc->id]);
+        DB::table('legacy_document_logs')->insert([
+            'id' => 902, 'id_track' => 'legacy-9', 'sender' => 1, 'receiver' => 3,
+            'status' => 'Pending', 'date' => '2024-01-01 00:00:00', 'match_status' => 'ambiguous',
+        ]);
+        DB::table('legacy_documents')->where('id', 10)->update(['datecreated' => '2023-12-31 00:00:00']);
+        $this->assertSame(1, Artisan::call('docroute:reconstruct-legacy-routing', ['--apply' => true, '--fingerprint' => str_repeat('0', 64)]));
+        $this->assertDatabaseCount('legacy_routing_projections', 0);
+        $fingerprint = $this->publish();
+        foreach ([
+            1 => ['pending', 2, null], 2 => ['pending', 1, null], 3 => ['returned', 1, null],
+            4 => ['closed', null, null], 5 => ['received', 2, null], 6 => ['unresolved', null, 'uncertain_order'],
+            7 => ['unresolved', null, 'missing_history'], 8 => ['unresolved', null, 'conflicting_status'],
+            9 => ['pending', 2, null], 10 => ['unresolved', null, 'ambiguous_relationship'],
+        ] as $id => [$state, $holder, $reason]) {
+            $this->assertDatabaseHas('legacy_routing_projections', [
+                'legacy_document_id' => $id, 'state' => $state, 'holder_id' => $holder, 'unresolved_reason' => $reason,
+            ]);
+        }
+        $this->assertSame(0, Artisan::call('docroute:reconstruct-legacy-routing', ['--apply' => true, '--fingerprint' => $fingerprint]));
+        $this->assertDatabaseCount('legacy_routing_projections', 10);
+        $this->assertDatabaseCount('document_events', 0);
+        $this->assertDatabaseCount('document_routes', 0);
+        $this->assertDatabaseCount('document_numbers', 0);
+        $duplicate = Document::where('legacy_document_id', 10)->firstOrFail();
+        DB::table('legacy_log_resolutions')->insert(['legacy_log_id' => 902, 'document_id' => $duplicate->id]);
+        $this->assertSame(0, Artisan::call('docroute:reconstruct-legacy-routing', ['--dry-run' => true]));
+        preg_match('/"fingerprint":"([a-f0-9]+)"/', Artisan::output(), $reviewed);
+        $this->assertSame(0, Artisan::call('docroute:reconstruct-legacy-routing', [
+            '--apply' => true, '--reconcile' => true, '--fingerprint' => $reviewed[1],
+        ]));
+        $this->assertDatabaseHas('legacy_routing_projections', [
+            'document_id' => $duplicate->id, 'state' => 'pending', 'holder_id' => 3,
+        ]);
+        $this->assertDatabaseCount('legacy_routing_projections', 10);
+    }
+
+    public function test_receipt_with_a_current_sender_materializes_a_single_native_received_route(): void
+    {
+        $document = $this->archive(1, [['Pending', 1, 2]]);
+        $second = $this->archive(2, [['Pending', 1, 2], ['Received', 1, 2]]);
+        $fingerprint = $this->publish();
+        $employee = $this->employee();
+        $sender = $this->employee();
+        $this->link($sender, 1);
+        $association = $this->link($employee, 2);
+        $this->assertSame(1, app(DocumentOverview::class)->forUser($sender)['outgoing']);
+        $this->actingAs($employee)->put("/documents/{$document->id}/historical/receive", [
+            'version' => 1, 'association_id' => $association,
+        ])->assertRedirect();
+        $this->assertDatabaseHas('document_routes', [
+            'document_id' => $document->id, 'status' => 'received', 'from_user_id' => $sender->id,
+            'to_user_id' => $employee->id, 'sent_at' => '2024-01-02 00:00:00',
+        ]);
+        $this->assertDatabaseCount('document_routes', 1);
+        $this->assertSame(0, Artisan::call('docroute:reconstruct-legacy-routing', ['--apply' => true, '--fingerprint' => $fingerprint]));
+        $this->assertDatabaseCount('document_routes', 1);
+        $this->assertSame(2, app(DocumentOverview::class)->forUser($employee)['incoming']);
+        $this->assertSame(0, app(DocumentOverview::class)->forUser($sender)['outgoing']);
+        $this->put("/documents/{$second->id}/historical/close", [
+            'version' => 1, 'association_id' => $association, 'remarks' => 'Completed after historical receipt',
+        ])->assertRedirect();
+        $this->assertSame(1, app(DocumentOverview::class)->forUser($employee)['completed']);
+        $this->assertSame(1, app(DocumentOverview::class)->forUser($employee)['incoming']);
+        $this->assertDatabaseCount('document_numbers', 0);
+    }
+
+    public function test_receipt_without_a_linked_sender_and_forward_use_current_ownership_and_native_delivery(): void
+    {
+        $document = $this->archive(1, [['Pending', 1, 2]]);
+        $unresolved = $this->archive(2, []);
+        $this->archive(3, [['Pending', 1, 2], ['Received', 1, 2], ['Closed', 2, 1]], 'closed');
+        $this->publish();
+        $employee = $this->employee();
+        $recipient = $this->employee();
+        $association = $this->link($employee, 2);
+        $this->actingAs($employee)->get('/documents/incoming?search=legacy-1')->assertOk()
+            ->assertViewHas('documents', fn ($paginator) => $paginator->total() === 1)->assertSee('Historic 2');
+        $this->get("/documents/{$document->id}")->assertOk()->assertSee('Unknown for imported assignment')->assertSee('Receive');
+        $overview = app(DocumentOverview::class);
+        $this->assertSame(['incoming' => 1, 'outgoing' => 0, 'pending' => 1, 'unseen' => 0, 'completed' => 0], $overview->forUser($employee));
+        $request = ['version' => 1, 'association_id' => $association];
+        $this->actingAs($recipient)->putJson("/documents/{$document->id}/historical/receive", $request)->assertForbidden();
+        $this->actingAs($employee)->putJson("/documents/{$unresolved->id}/historical/receive", $request)->assertForbidden();
+        $this->put("/documents/{$document->id}/historical/receive", $request)->assertRedirect();
+        $this->putJson("/documents/{$document->id}/historical/receive", $request)->assertUnprocessable();
+        $this->assertDatabaseCount('document_routes', 0);
+        $this->assertSame(0, $overview->forUser($employee)['pending']);
+        $this->assertSame(1, $overview->forUser($employee)['incoming']);
+        $this->get("/documents/{$document->id}")->assertOk()->assertSeeInOrder(['Legacy', 'DocRoute v2', $employee->name]);
+        $this->put("/documents/{$document->id}/historical/forward", [
+            'version' => 2, 'association_id' => $association, 'title' => 'Updated title',
+            'recipient_id' => $recipient->id, 'department_id' => $this->department->id,
+        ])->assertRedirect();
+        $this->assertDatabaseHas('document_routes', ['document_id' => $document->id, 'from_user_id' => $employee->id, 'to_user_id' => $recipient->id, 'status' => 'pending']);
+        $this->assertDatabaseHas('legacy_routing_projections', ['document_id' => $document->id, 'state' => 'consumed']);
+        $this->assertDatabaseHas('documents', ['id' => $document->id, 'created_by' => $document->created_by, 'tracking_number' => $document->tracking_number]);
+        $this->assertTrue(app(LegacyRecordLinks::class)->unlink($employee));
+        $this->link($employee, 3);
+        $this->assertSame(1, $overview->forUser($recipient)['unseen']);
+        $this->actingAs($recipient)->get("/documents/{$document->id}")->assertOk()->assertSee('Updated title');
+        $this->assertSame(0, $overview->forUser($recipient)['unseen']);
+        $this->assertDatabaseCount('document_numbers', 0);
+    }
+
+    public function test_decline_to_unlinked_sender_creates_a_real_unseen_return_and_allows_closing(): void
+    {
+        $document = $this->archive(1, [['Pending', 1, 2]]);
+        $otherDocument = $this->archive(2, [['Pending', 1, 2], ['Declined', 2, 1]]);
+        $this->publish();
+        $employee = $this->employee();
+        $sender = $this->employee();
+        $id = $this->link($employee, 2);
+        $this->actingAs($employee)->put("/documents/{$document->id}/historical/decline", [
+            'version' => 1, 'association_id' => $id, 'reason' => 'Returned to original sender',
+        ])->assertRedirect('/documents/incoming');
+        $this->assertDatabaseHas('legacy_routing_projections', ['document_id' => $document->id, 'state' => 'returned', 'holder_id' => 1, 'version' => 2]);
+        $this->assertDatabaseCount('document_routes', 0);
+        $overview = app(DocumentOverview::class);
+        $this->assertSame(0, $overview->forUser($sender)['incoming']);
+        $senderId = $this->link($sender, 1, 'linked');
+        $this->assertSame(2, $overview->forUser($sender)['incoming']);
+        $this->assertSame(1, $overview->forUser($sender)['unseen']);
+        $this->assertSame(0, $overview->forUser($sender)['pending']);
+        $this->actingAs($sender)->get("/documents/{$document->id}")->assertOk()->assertSee('Returned to original sender');
+        $this->assertSame(0, $overview->forUser($sender)['unseen']);
+        $this->putJson("/documents/{$document->id}/historical/close", [
+            'version' => 2, 'association_id' => $id, 'remarks' => 'Previous reservation',
+        ])->assertUnprocessable();
+        $this->put("/documents/{$document->id}/historical/close", [
+            'version' => 2, 'association_id' => $senderId, 'remarks' => 'Closed on return',
+        ])->assertRedirect();
+        $this->put("/documents/{$otherDocument->id}/historical/forward", [
+            'version' => 1, 'association_id' => $senderId,
+            'recipient_id' => $employee->id, 'department_id' => $this->department->id,
+        ])->assertRedirect();
+        $this->assertSame(0, $overview->forUser($sender)['incoming']);
+        $this->assertDatabaseHas('legacy_routing_projections', ['document_id' => $document->id, 'state' => 'closed', 'holder_id' => null]);
+        $this->assertDatabaseHas('legacy_documents', ['id' => 1, 'status' => 'open']);
+        $this->assertDatabaseHas('document_events', ['document_id' => $document->id, 'event_type' => 'closed', 'actor_id' => $sender->id]);
+    }
+
+    private function employee(): User
+    {
+        return User::factory()->create(['department_id' => $this->department->id, 'google_id' => fake()->unique()->uuid()]);
+    }
+
+    private function link(User $user, int $legacy, string $status = 'confirmed'): int
+    {
+        return DB::table('legacy_record_associations')->insertGetId([
+            'user_id' => $user->id, 'legacy_user_id' => $legacy, 'reserved_user_id' => $user->id,
+            'reserved_legacy_user_id' => $legacy, 'authorized_by' => $user->id, 'status' => $status, 'linked_at' => now(), 'evidence' => 'Synthetic fixture',
+        ]);
+    }
+
+    private function archive(int $id, array $rows, string $status = 'open'): Document
+    {
+        DB::table('legacy_documents')->insert([
+            'id' => $id, 'id_track' => "legacy-$id", 'title' => "Sample $id", 'description' => '',
+            'author' => 1, 'datecreated' => '2024-01-01 08:00:00', 'status' => $status, 'tracking_conflict' => false,
+        ]);
+        foreach ($rows as $index => [$type, $sender, $receiver]) {
+            DB::table('legacy_document_logs')->insert([
+                'id' => $id * 100 + $index + 1, 'id_track' => "legacy-$id", 'sender' => $sender, 'receiver' => $receiver,
+                'status' => $type, 'date' => '2024-01-02 08:00:00', 'legacy_document_id' => $id, 'match_status' => 'matched',
+            ]);
+        }
+        $document = DB::table('documents')->insertGetId([
+            'legacy_document_id' => $id, 'legacy_state' => 'review', 'tracking_number' => "legacy-$id",
+            'original_tracking_number' => "legacy-$id", 'title' => "Sample $id",
+            'created_by' => DB::table('legacy_identity_mappings')->where('legacy_user_id', 1)->value('user_id'),
+            'created_at' => '2024-01-01 00:00:00', 'updated_at' => '2024-01-02 00:00:00',
+        ]);
+
+        return Document::findOrFail($document);
+    }
+
+    private function publish(): string
+    {
+        $this->assertSame(0, Artisan::call('docroute:reconstruct-legacy-routing', ['--dry-run' => true]));
+        $this->assertDatabaseCount('legacy_routing_projections', 0);
+        preg_match('/"fingerprint":"([a-f0-9]+)"/', Artisan::output(), $matches);
+        $this->assertSame(0, Artisan::call('docroute:reconstruct-legacy-routing', ['--apply' => true, '--fingerprint' => $matches[1]]));
+
+        return $matches[1];
+    }
+}

@@ -24,6 +24,14 @@ class ManageAccounts
             abort_unless($currentActor?->isAdmin() && $currentActor->is_active, 403);
             $user = $target ? $users->firstWhere('id', $target->id) : new User;
             abort_unless($user, 404);
+            if (($user->exists && str_ends_with($user->email, '@docroute.invalid'))
+                || str_ends_with(strtolower($data['email']), '@docroute.invalid')) {
+                throw ValidationException::withMessages(['email' => 'Use Migration Review to manage historical identities.']);
+            }
+            if ($user->exists && $user->email !== $data['email']
+                && ($user->google_id !== null || DB::table('legacy_identity_mappings')->where('user_id', $user->id)->whereNotNull('email_migrated_at')->exists())) {
+                throw ValidationException::withMessages(['email' => 'The email belongs to a verified account association.']);
+            }
             if (! $department->is_active && (! $user->exists || $user->department_id !== $department->id)) {
                 throw ValidationException::withMessages(['department_id' => 'Select an active department.']);
             }

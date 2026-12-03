@@ -30,14 +30,15 @@
                 @can('create', \App\Models\Document::class)
                     <a href="{{ route('documents.create') }}" @if(request()->routeIs('documents.create')) aria-current="page" @endif class="mb-2 flex items-center gap-3 rounded-lg px-3 py-3 text-sm {{ request()->routeIs('documents.create') ? 'bg-blue-600 text-white' : 'text-blue-300 hover:bg-white/10' }}"><x-docroute-icon />Create Document</a>
                 @endcan
-                @foreach(['incoming' => 'Incoming', 'outgoing' => 'Outgoing', 'pending' => 'Pending', 'unseen' => 'Unseen', 'index' => 'All Documents'] as $key => $label)
-                    <a href="{{ route('documents.'.$key) }}" @if(request()->routeIs('documents.'.$key)) aria-current="page" @endif class="flex items-center gap-3 rounded-lg px-3 py-3 text-sm {{ request()->routeIs('documents.'.$key) ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-white/10' }}"><x-docroute-icon :name="$key" /><span class="flex-1">{{ $label }}</span>@if($key !== 'index')<span class="rounded-md bg-white/10 px-2 py-0.5 text-xs tabular-nums">{{ $documentCounts[$key] }}</span>@endif</a>
+                @foreach(['incoming' => 'Incoming', 'outgoing' => 'Outgoing', 'pending' => 'Pending', 'unseen' => 'Unseen', 'index' => 'All Documents', 'historical' => 'Historical Records'] as $key => $label)
+                    <a href="{{ route('documents.'.$key) }}" @if(request()->routeIs('documents.'.$key)) aria-current="page" @endif class="flex items-center gap-3 rounded-lg px-3 py-3 text-sm {{ request()->routeIs('documents.'.$key) ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-white/10' }}"><x-docroute-icon :name="$key === 'historical' ? 'archive' : $key" /><span class="flex-1">{{ $label }}</span>@if(isset($documentCounts[$key]))<span class="rounded-md bg-white/10 px-2 py-0.5 text-xs tabular-nums">{{ $documentCounts[$key] }}</span>@endif</a>
                 @endforeach
                 @if(auth()->user()->isAdmin())<p class="mt-2 px-3 text-xs text-slate-500">All Documents includes organization monitoring.</p>@endif
             </div>
             @if(auth()->user()->isAdmin())
                 <div>
                     <p class="mb-3 px-3 text-xs font-semibold uppercase tracking-widest text-slate-500">Administration</p>
+                    <a href="{{ route('admin.migration-review.index') }}" @if(request()->routeIs('admin.migration-review.*')) aria-current="page" @endif class="flex items-center gap-3 rounded-lg px-3 py-3 text-sm {{ request()->routeIs('admin.migration-review.*') ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-white/10' }}"><x-docroute-icon name="pending" />Migration Review</a>
                     <a href="{{ route('admin.legacy-documents.index') }}" @if(request()->routeIs('admin.legacy-documents.*')) aria-current="page" @endif class="flex items-center gap-3 rounded-lg px-3 py-3 text-sm {{ request()->routeIs('admin.legacy-documents.*') ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-white/10' }}"><x-docroute-icon name="archive" />Legacy Documents</a>
                     @foreach(['users' => ['Users', 'users'], 'departments' => ['Departments', 'building']] as $module => [$label, $icon])
                         <a href="{{ route('admin.'.$module.'.index') }}" @if(request()->routeIs('admin.'.$module.'.*')) aria-current="page" @endif class="flex items-center gap-3 rounded-lg px-3 py-3 text-sm {{ request()->routeIs('admin.'.$module.'.*') ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-white/10' }}"><x-docroute-icon :name="$icon" /><span>{{ $label }}</span></a>
@@ -62,10 +63,24 @@
             </div>
             <div class="flex shrink-0 items-center gap-3 sm:gap-5">
                 <span class="hidden rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700 sm:inline">{{ auth()->user()->isAdmin() ? 'Administrator' : 'Employee' }}</span>
-                <details class="relative"><summary class="cursor-pointer rounded-lg border border-slate-200 px-3 py-3 text-sm font-medium"><span data-current-user-name class="inline-block max-w-28 truncate align-middle">{{ auth()->user()->name }}</span> <span aria-hidden="true">&#9662;</span></summary><div class="absolute right-0 z-20 mt-2 w-48 rounded-xl border border-slate-200 bg-white p-2 shadow-lg"><a href="{{ route('profile.edit') }}" data-open-profile class="block rounded-lg px-3 py-3 text-sm hover:bg-slate-50">Profile Settings</a><form method="post" action="{{ route('logout') }}">@csrf<button class="w-full rounded-lg px-3 py-3 text-left text-sm hover:bg-slate-50">Log out</button></form></div></details><button type="button" disabled aria-label="Notifications unavailable" title="Notifications are not yet available" class="rounded-lg border border-slate-200 p-3 text-slate-400"><x-docroute-icon name="bell" /></button>
+                <details class="relative"><summary class="cursor-pointer rounded-lg border border-slate-200 px-3 py-3 text-sm font-medium"><span data-current-user-name class="inline-block max-w-28 truncate align-middle">{{ auth()->user()->name }}</span> <span aria-hidden="true">&#9662;</span></summary><div class="absolute right-0 z-20 mt-2 w-48 rounded-xl border border-slate-200 bg-white p-2 shadow-lg"><a href="{{ route('profile.edit') }}" data-open-profile class="block rounded-lg px-3 py-3 text-sm hover:bg-slate-50">Profile Settings</a><form method="post" action="{{ route('logout') }}">@csrf<button class="w-full rounded-lg px-3 py-3 text-left text-sm hover:bg-slate-50">Log out</button></form></div></details>@include('layouts.legacy-notification-bell')
             </div>
         </header>
-        <main id="main-content" tabindex="-1" class="mx-auto max-w-screen-2xl px-4 py-8 sm:px-8 lg:py-10">
+        @if(session('transition_status'))
+    <p class="m-4 rounded-lg bg-blue-50 p-3 text-sm text-blue-950" role="status">{{ session('transition_status') }}</p>
+@endif
+@if(session('legacy_link_feedback'))
+    <div class="m-4 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900" role="status">
+        <p>{{ session('legacy_link_feedback') }}</p>
+        @if(session('legacy_link_feedback') === 'Previous records successfully unlinked.')<p>Your Google account and current DocRoute profile remain unchanged.</p>@endif
+    </div>
+@endif
+@if(request()->routeIs('documents.*', 'dashboard', 'profile.*'))
+    @foreach(['unlink_confirmation', 'association'] as $unlinkError)
+        @error($unlinkError)<p class="m-4 rounded-lg bg-red-50 p-3 text-sm text-red-900" role="alert">{{ $message }}</p>@enderror
+    @endforeach
+@endif
+<main id="main-content" tabindex="-1" class="mx-auto max-w-screen-2xl px-4 py-8 sm:px-8 lg:py-10">
             @if(session('success'))<div role="status" class="mb-6 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">{{ session('success') }}</div>@endif
             @if($errors->any())<div role="alert" class="mb-6 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800"><p class="font-semibold">Please correct the following:</p><ul class="mt-2 list-inside list-disc">@foreach($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div>@endif
             @yield('content')

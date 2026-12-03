@@ -2,10 +2,13 @@
 
 namespace App\Models;
 
+use App\Services\LegacyRecordLinks;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 
 class Document extends Model
 {
@@ -36,15 +39,122 @@ class Document extends Model
         return $this->hasMany(DocumentEvent::class)->orderBy('created_at')->orderBy('id');
     }
 
+    public function routingProjection(): HasOne
+    {
+        return $this->hasOne(LegacyRoutingProjection::class);
+    }
+
+    public function effectiveStatus(): ?string
+    {
+        if ($this->legacy_state === 'review' && ! $this->routingProjection) {
+            return 'review';
+        }
+        if ($this->currentRoute) {
+            return $this->currentRoute->status;
+        }
+
+        $state = $this->routingProjection?->state;
+
+        return match ($state) {
+            'unresolved' => 'review',
+            'pending', 'received', 'returned', 'closed' => $state,
+            default => $this->legacy_state,
+        };
+    }
+
+    public function scopeWithEffectiveStatus(Builder $query, string $status): Builder
+    {
+        return $query->where(fn (Builder $state) => $state
+            ->whereHas('currentRoute', fn (Builder $route) => $route->where('status', $status))
+            ->orWhere(fn (Builder $historical) => $historical->whereNull('current_route_id')
+                ->where(fn (Builder $source) => $source
+                    ->whereHas('routingProjection', fn (Builder $projection) => $projection->where('state', $status === 'review' ? 'unresolved' : $status))
+                    ->orWhere(fn (Builder $original) => $original->whereDoesntHave('routingProjection')->where('legacy_state', $status)))));
+    }
+
+    public function scopeQueue(Builder $query, User $user, string $queue): Builder
+    {
+        $association = LegacyRecordLinks::routingAssociation($user)->select('a.legacy_user_id');
+
+        return $query->where(fn (Builder $branch) => $branch
+            ->where(function (Builder $native) use ($user, $queue) {
+                if ($queue === 'outgoing') {
+                    $native->where(fn (Builder $sent) => $sent
+                        ->where(fn (Builder $created) => $created->whereNull('legacy_document_id')->whereNull('legacy_state')->where('created_by', $user->id))
+                        ->orWhere(fn (Builder $continued) => $continued->where('legacy_state', 'continued')
+                            ->whereHas('currentRoute', fn (Builder $route) => $route->where('from_user_id', $user->id))
+                            ->where(fn (Builder $sent) => $sent
+                                ->whereDoesntHave('routingProjection', fn (Builder $projection) => $projection->whereColumn('native_route_id', 'documents.current_route_id'))
+                                ->orWhereHas('events', fn (Builder $event) => $event->where('event_type', 'forwarded')
+                                    ->whereColumn('document_route_id', 'documents.current_route_id')))));
+
+                    return;
+                }
+
+                $native->assignedTo($user);
+                if ($queue === 'pending') {
+                    $native->whereHas('currentRoute', fn (Builder $route) => $route->where('status', 'pending'));
+                } elseif ($queue === 'unseen') {
+                    $native->whereHas('currentRoute', fn (Builder $route) => $route->whereNull('seen_at'));
+                }
+            })
+            ->orWhere(fn (Builder $historical) => $historical->whereNull('current_route_id')
+                ->whereHas('routingProjection', function (Builder $projection) use ($queue, $association) {
+                    $projection->whereIn($queue === 'outgoing' ? 'sender_id' : 'holder_id', $association)
+                        ->whereIn('state', in_array($queue, ['outgoing', 'pending'], true) ? ['pending'] : LegacyRoutingProjection::OUTSTANDING);
+                    if ($queue === 'unseen') {
+                        $projection->whereNotNull('delivered_at')->whereNull('seen_at');
+                    }
+                })));
+    }
+
     public function scopeVisibleTo(Builder $query, User $user): Builder
     {
         return $query->when(! $user->isAdmin(), fn (Builder $query) => $query->where(fn (Builder $query) => $query
-            ->where('created_by', $user->id)
-            ->orWhereHas('routes', fn (Builder $route) => $route->where('from_user_id', $user->id)->orWhere('to_user_id', $user->id))));
+            ->where(fn (Builder $operational) => $operational
+                ->where(fn (Builder $state) => $state->whereNull('legacy_state')->orWhere('legacy_state', '!=', 'review'))
+                ->operationalParticipation($user))
+            ->orWhere(fn (Builder $historical) => $historical->historicalParticipation($user))));
+    }
+
+    public function scopeParticipatedBy(Builder $query, User $user): Builder
+    {
+        return $query->where(fn (Builder $participation) => $participation->operationalParticipation($user)
+            ->orWhere(fn (Builder $historical) => $historical->historicalParticipation($user)));
+    }
+
+    public function scopeHistoricalParticipation(Builder $query, User $user): Builder
+    {
+        $identities = LegacyRecordLinks::authorizedArchiveIdentities($user);
+        $historical = LegacyRecordLinks::historicalUser($user);
+        $involvesIdentity = fn (QueryBuilder $participant) => $participant
+            ->whereIn('l.sender', $identities)->orWhereIn('l.receiver', $identities);
+
+        return $query->whereNotNull('documents.legacy_document_id')
+            ->where(fn (Builder $evidence) => $evidence
+                ->whereIn('documents.created_by', $historical)
+                ->orWhereHas('routes', fn (Builder $route) => $route->whereIn('from_user_id', $historical)->orWhereIn('to_user_id', $historical))
+                ->orWhereExists(fn (QueryBuilder $author) => $author->selectRaw('1')->from('legacy_documents as archive')
+                    ->whereColumn('archive.id', 'documents.legacy_document_id')->whereIn('archive.author', $identities))
+                ->orWhereExists(fn (QueryBuilder $logs) => $logs->selectRaw('1')->from('legacy_document_logs as l')
+                    ->whereColumn('l.legacy_document_id', 'documents.legacy_document_id')->where('l.match_status', 'matched')
+                    ->where($involvesIdentity))
+                ->orWhereExists(fn (QueryBuilder $approved) => $approved->selectRaw('1')->from('legacy_log_resolutions as resolution')
+                    ->join('legacy_document_logs as l', 'l.id', '=', 'resolution.legacy_log_id')
+                    ->whereColumn('resolution.document_id', 'documents.id')->where($involvesIdentity)));
+    }
+
+    public function scopeOperationalParticipation(Builder $query, User $user): Builder
+    {
+        return $query->where(function (Builder $query) use ($user) {
+            $query->where('created_by', $user->id)
+                ->orWhereHas('routes', fn (Builder $route) => $route->where('from_user_id', $user->id)->orWhere('to_user_id', $user->id));
+        });
     }
 
     public function scopeAssignedTo(Builder $query, User $user): Builder
     {
-        return $query->whereHas('currentRoute', fn (Builder $route) => $route->where('to_user_id', $user->id)->whereIn('status', ['pending', 'received']));
+        return $query->where(fn (Builder $state) => $state->whereNull('legacy_state')->orWhere('legacy_state', '!=', 'review'))
+            ->whereHas('currentRoute', fn (Builder $route) => $route->where('to_user_id', $user->id)->whereIn('status', ['pending', 'received']));
     }
 }

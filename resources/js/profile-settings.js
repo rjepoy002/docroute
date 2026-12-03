@@ -93,10 +93,52 @@ if (dialog) {
             form.removeAttribute('aria-busy');
         }
     });
-    if (new URLSearchParams(location.search).get('profile') === 'settings') {
+    if (new URLSearchParams(location.search).get('profile') === 'settings' || dialog.querySelector('[data-reopen-transition]')) {
         open(document.querySelector('[data-open-profile]'));
+        if (dialog.querySelector('[data-reopen-transition]')) {
+            (dialog.querySelector('#transition-code') || dialog.querySelector('#transition-email'))?.focus();
+        }
         const url = new URL(location.href);
         url.searchParams.delete('profile');
         history.replaceState(history.state, '', url);
     }
 }
+
+const unlinkDialog = document.querySelector('[data-unlink-records]');
+const unlinkOpener = document.querySelector('[data-open-unlink-records]');
+if (unlinkDialog && unlinkOpener) {
+    const confirmation = unlinkDialog.querySelector('[name=unlink_confirmation]');
+    const form = confirmation.form;
+    const submit = form.querySelector('[type=submit]');
+    const reset = () => {
+        confirmation.value = '';
+        submit.disabled = true;
+        submit.textContent = 'Unlink Records';
+        form.removeAttribute('aria-busy');
+    };
+    unlinkOpener.addEventListener('click', () => {
+        reset();
+        unlinkDialog.showModal();
+        confirmation.focus();
+    });
+    confirmation.addEventListener('input', () => {
+        submit.disabled = confirmation.value !== 'UNLINK';
+    });
+    form.addEventListener('submit', event => {
+        if (confirmation.value !== 'UNLINK' || form.hasAttribute('aria-busy')) {
+            event.preventDefault();
+            return;
+        }
+        submit.disabled = true;
+        submit.textContent = 'Unlinking...';
+        form.setAttribute('aria-busy', 'true');
+    });
+    unlinkDialog.querySelector('[data-cancel-unlink]').addEventListener('click', () => unlinkDialog.close());
+    unlinkDialog.addEventListener('close', () => {
+        reset();
+        unlinkOpener.focus();
+    });
+}
+window.addEventListener('pageshow', event => {
+    if (event.persisted && document.querySelector('[data-profile-settings]')) location.reload();
+});

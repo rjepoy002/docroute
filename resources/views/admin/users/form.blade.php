@@ -23,4 +23,40 @@
 <button class="rounded-lg bg-slate-900 px-5 py-3 text-sm font-semibold text-white">Reset password</button>
 </form></section>
 @endif
+@if(($identity ?? null) && $user->hasPlaceholderEmail())
+    <section class="mt-8 max-w-2xl space-y-4 rounded-xl border border-slate-200 bg-white p-6">
+        <h2 class="text-lg font-semibold">Legacy authentication</h2>
+        <p class="text-sm">Username {{ $identity->username }} · Historical status {{ $identity->status }} · {{ $identity->isgroup ? 'Group identity' : 'Individual identity' }}</p>
+        <a class="text-sm text-blue-700 underline" href="{{ route('admin.migration-review.index') }}">Review historical identity mappings</a>
+        @if(!$identity->isgroup)
+            <form method="POST" action="{{ route('admin.users.legacy-login', $user) }}" class="grid gap-3">
+                @csrf
+                <input type="hidden" name="enabled" value="{{ $identity->legacy_login_enabled ? '0' : '1' }}">
+                <label class="text-sm">Your current password<input class="mt-1 block w-full rounded-lg border-slate-300" type="password" name="current_password" autocomplete="current-password" required></label>
+                @include('admin.migration-review.confirmation', ['button' => $identity->legacy_login_enabled ? 'Revoke legacy sign-in' : 'Approve legacy sign-in', 'label' => 'Authoritative eligibility evidence reference'])
+            </form>
+        @endif
+        @if($pending)
+            <form method="POST" action="{{ route('admin.users.transition-email', $user) }}" class="grid gap-3 border-t pt-4">
+                @csrf
+                <label class="text-sm">Pending email<input class="mt-1 block w-full rounded-lg border-slate-300" type="email" name="email" value="{{ $pending }}" readonly required></label>
+                <label class="text-sm">Your current password<input class="mt-1 block w-full rounded-lg border-slate-300" type="password" name="current_password" autocomplete="current-password" required></label>
+                @include('admin.migration-review.confirmation', ['button' => 'Confirm verified email ownership', 'label' => 'Independent email ownership evidence reference'])
+            </form>
+        @endif
+    </section>
+@endif
+@if(isset($previousAssociations))
+<section class="mt-8 max-w-2xl rounded-xl border bg-white p-5">
+    <h2 class="font-semibold">Previous Records</h2>
+    @forelse($previousAssociations as $association)
+        <p class="mt-2 text-sm">{{ $association->fname }} {{ $association->mname }} {{ $association->lname }} · {{ ucfirst($association->status) }} · {{ $association->linked_at }}
+            @if($association->unlinked_at) · Released {{ $association->unlinked_at }}@endif
+        </p>
+    @empty<p class="text-sm">No association history.</p>@endforelse
+    @foreach($previousConflicts as $conflict)
+        <a class="mt-2 block text-sm text-blue-700 underline" href="{{ route('admin.legacy-conflicts.show', $conflict->id) }}">Review unresolved conflict #{{ $conflict->id }}</a>
+    @endforeach
+</section>
+@endif
 @endsection

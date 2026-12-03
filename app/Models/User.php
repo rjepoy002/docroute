@@ -65,6 +65,11 @@ class User extends Authenticatable
         return $this->role === 'admin';
     }
 
+    public function hasPlaceholderEmail(): bool
+    {
+        return str_ends_with(strtolower((string) $this->email), '.invalid');
+    }
+
     public function hasCompleteProfile(): bool
     {
         return $this->profile_completed_at !== null

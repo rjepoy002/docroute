@@ -11,6 +11,26 @@ use Throwable;
 
 class LegacyArchiveImporter
 {
+    public function verifyArchive(Connection $destination): string
+    {
+        $hashes = [];
+        foreach (self::TABLES as [$table, $expected, $columns]) {
+            if ($destination->table($table)->count() !== $expected) {
+                throw new DomainException("Archive count does not reconcile: $table.");
+            }
+            $hash = hash_init('sha256');
+            $this->hashRows($hash, $destination->table($table)->select([...$columns, ...self::DERIVED[$table]])->lazyById(500));
+            $hashes[$table] = hash_final($hash);
+        }
+        $fingerprint = hash('sha256', json_encode($hashes, JSON_THROW_ON_ERROR));
+        $stored = $destination->table('legacy_import_runs')->where('status', 'complete')->value('fingerprint');
+        if (! is_string($stored) || ! hash_equals($stored, $fingerprint)) {
+            throw new DomainException('The archive differs from its completed import fingerprint.');
+        }
+
+        return $fingerprint;
+    }
+
     private const TABLES = [
         'dr_users' => ['legacy_users', 94, ['id', 'name', 'fname', 'mname', 'lname', 'designation', 'department', 'username', 'paleco_username', 'paleco_user_id', 'type', 'status', 'isgroup', 'datecreated']],
         'dr_documents' => ['legacy_documents', 10400, ['id', 'id_track', 'title', 'description', 'author', 'datecreated', 'status']],
