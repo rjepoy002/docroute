@@ -1,20 +1,94 @@
 @extends('layouts.docroute')
-@php($heading = $folder === 'historical' ? 'Historical Records' : ucfirst($folder).' Documents')
+@php
+    $tabs = ['incoming' => 'Incoming', 'outgoing' => 'Outgoing', 'pending' => 'Pending', 'unseen' => 'Unseen', 'index' => 'All Documents', 'historical' => 'Historical Records'];
+    $activeTab = $folder === 'all' ? 'index' : $folder;
+    $heading = in_array($activeTab, ['index', 'historical']) ? $tabs[$activeTab] : $tabs[$activeTab].' Documents';
+    $listUrl = route('documents.'.$activeTab);
+    $advanced = array_filter(\Illuminate\Support\Arr::only($filters, ['status', 'department_id', 'from', 'to']), 'filled');
+    $search = $filters['search'] ?? '';
+    $preferences = ['sort' => $sort, 'per_page' => $pageSize];
+    $counts = $documentCounts + ['index' => (int) $workspace->all_count, 'historical' => (int) $workspace->historical_count];
+@endphp
 @section('title', $heading)
 @section('content')
-<div class="mb-6 flex flex-wrap items-center justify-between gap-4"><div><h1 class="text-2xl font-bold">{{ $heading }}</h1><p class="mt-2 text-sm text-slate-500">{{ $folder === 'all' && auth()->user()->isAdmin() ? 'Organization-wide monitoring. Routing actions require your own current assignment.' : 'Documents within your authorized workspace.' }}</p></div>@can('create', \App\Models\Document::class)<a href="{{ route('documents.create') }}" class="rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white">Create document</a>@endcan</div>
-<form method="GET" class="mb-6 grid gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-3">
-<div><label for="search" class="text-sm font-medium">Tracking number, title or author</label><input id="search" name="search" value="{{ request('search') }}" maxlength="100" class="mt-1 w-full rounded-lg border-slate-300"></div>
-<div><label for="status" class="text-sm font-medium">Status</label><select id="status" name="status" class="mt-1 w-full rounded-lg border-slate-300"><option value="">All statuses</option>@foreach(['pending', 'received', 'returned', 'closed', 'review'] as $status)<option value="{{ $status }}" @selected(request('status') === $status)>{{ $status === 'review' ? 'Migration review' : ucfirst($status) }}</option>@endforeach</select></div>
-<div><label for="filter_department" class="text-sm font-medium">Department</label><select id="filter_department" name="department_id" class="mt-1 w-full rounded-lg border-slate-300"><option value="">All departments</option>@foreach($departments as $department)<option value="{{ $department->id }}" @selected(request('department_id') == $department->id)>{{ $department->display_name }}</option>@endforeach</select></div>
-<div><label for="from" class="text-sm font-medium">Created from (Manila)</label><input id="from" type="date" name="from" value="{{ request('from') }}" class="mt-1 w-full rounded-lg border-slate-300"></div><div><label for="to" class="text-sm font-medium">Created through (Manila)</label><input id="to" type="date" name="to" value="{{ request('to') }}" class="mt-1 w-full rounded-lg border-slate-300"></div>
-<div class="flex items-end gap-3"><button class="rounded-lg bg-slate-900 px-5 py-3 text-sm font-medium text-white">Filter</button><a href="{{ url()->current() }}" class="rounded-lg border px-4 py-3 text-sm">Clear</a></div>
-</form>
-<div class="overflow-x-auto rounded-xl border border-slate-200 bg-white"><table class="w-full text-left text-sm"><caption class="sr-only">{{ $heading }}</caption><thead class="bg-slate-100 text-slate-600"><tr><th class="p-4">Document</th><th class="p-4">Sender / originating department</th><th class="p-4">Current holder / department</th><th class="p-4">Dates (Manila)</th><th class="p-4">Status</th><th class="p-4">Actions</th></tr></thead><tbody class="divide-y divide-slate-100">
-@forelse($documents as $document)
-@php($route = $document->currentRoute)
-@php($projection = $route ? null : $document->routingProjection)
-<tr class="align-top"><td class="min-w-48 p-4"><a href="{{ route('documents.show', $document) }}" class="font-semibold text-blue-700">{{ $document->tracking_number }}</a>@if($document->legacy_document_id !== null)<span class="ml-2 text-xs text-slate-500">Legacy</span>@if($document->original_tracking_number !== $document->tracking_number)<p class="text-xs text-slate-500">Original {{ $document->original_tracking_number }}</p>@endif @endif<p class="mt-1 break-words">{{ $document->title }}</p></td><td class="p-4">{{ $route?->sender->name ?? $document->creator->name }}<span class="mt-1 block text-xs text-slate-500">{{ $route?->fromDepartment->display_name ?? $document->creator->department?->display_name }}</span></td><td class="p-4">{{ $route?->recipient->name ?? ($projection?->holderName() ?: '—') }}<span class="mt-1 block text-xs text-slate-500">{{ $route?->toDepartment->display_name ?? ($projection?->holder_department ? 'Snapshot: '.$projection->holder_department : null) }}</span>@if($projection?->linked_employee)<span class="block text-xs text-slate-500">{{ $projection->linked_employee }} &middot; {{ $projection->employee_department }}</span>@endif</td><td class="whitespace-nowrap p-4 text-xs text-slate-500">@if($route)<p>Sent: {{ $route->sent_at->timezone('Asia/Manila')->format('M d, Y g:i A') }}</p>@endif<p class="mt-1">Created: {{ $document->created_at->timezone('Asia/Manila')->format('M d, Y') }}</p><p class="mt-1">Activity: {{ $document->updated_at->timezone('Asia/Manila')->format('M d, Y g:i A') }}</p></td><td class="p-4"><x-document-status  :status="$document->effectiveStatus()" />@if($route)<p class="mt-2 text-xs text-slate-500">{{ $route->seen_at ? 'Seen' : 'Unseen' }}</p>@endif</td><td class="min-w-48 p-4"><a href="{{ route('documents.show', $document) }}" class="mb-2 inline-block rounded-lg px-3 py-2 text-blue-700">View tracking</a>@include('documents.actions')</td></tr>
-@empty<tr><td colspan="6" class="p-12 text-center text-slate-500">No documents match your filters.</td></tr>@endforelse
-</tbody></table></div><div class="mt-5">{{ $documents->links() }}</div>
+<div data-document-list data-viewer="{{ auth()->id() }}" class="min-w-0">
+    <header class="mb-5 flex flex-wrap items-center justify-between gap-4">
+        <div class="flex min-w-0 items-center gap-3">
+            <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><x-docroute-icon :name="$folder === 'historical' ? 'archive' : $activeTab" /></span>
+            <div><h1 class="text-2xl font-bold tracking-tight text-slate-950">{{ $heading }}</h1><p class="mt-1 text-sm text-slate-600">{{ $folder === 'all' && auth()->user()->isAdmin() ? 'Monitor documents across the organization.' : 'Documents within your authorized workspace.' }}</p></div>
+        </div>
+        @can('create', \App\Models\Document::class)
+            <a href="{{ route('documents.create') }}" class="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800"><span aria-hidden="true">+</span> Create document</a>
+        @endcan
+    </header>
+
+    <nav aria-label="Document categories" class="mb-4 flex max-w-full gap-1 overflow-x-auto whitespace-nowrap border-b border-slate-200">
+        @foreach($tabs as $key => $label)
+            <a data-list-navigation href="{{ route('documents.'.$key) }}" @if($key === $activeTab) aria-current="page" @endif
+                class="inline-flex min-h-11 items-center gap-2 border-b-2 px-3 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 {{ $key === $activeTab ? 'border-blue-700 text-blue-800' : 'border-transparent text-slate-600 hover:text-blue-800' }}">
+                {{ $label }} <span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs tabular-nums text-slate-700">{{ number_format($counts[$key]) }}</span>
+            </a>
+        @endforeach
+    </nav>
+
+    <form method="GET" action="{{ $listUrl }}" data-list-form class="mb-4 flex flex-wrap items-center gap-2">
+        @foreach($advanced + ['per_page' => $pageSize] as $key => $value)<input type="hidden" name="{{ $key }}" value="{{ $value }}">@endforeach
+        <div class="relative flex min-w-0 basis-full items-center sm:min-w-56 sm:flex-1">
+            <label for="document-search" class="sr-only">Tracking number, title or author</label>
+            <x-docroute-icon name="search" class="pointer-events-none absolute left-3 h-4 w-4 text-slate-500" />
+            <input id="document-search" name="search" value="{{ $search }}" maxlength="100" placeholder="Search tracking number, title or author" class="min-h-11 w-full rounded-lg border-slate-300 py-2 pl-9 pr-20 text-sm">
+            @if(filled($search))
+                <a data-list-navigation href="{{ route('documents.'.$activeTab, $advanced + $preferences) }}" aria-label="Clear search" class="absolute right-12 rounded p-1.5 text-slate-600 hover:bg-slate-100">×</a>
+            @endif
+            <button type="submit" class="absolute right-1 rounded-md px-2 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-50">Search</button>
+        </div>
+        <button type="button" data-open-document-filters aria-haspopup="dialog" aria-controls="document-filters" class="inline-flex min-h-11 items-center gap-2 rounded-lg border px-3 text-sm font-semibold {{ $advanced ? 'border-blue-200 bg-blue-50 text-blue-800' : 'border-slate-300 bg-white text-slate-700' }}">
+            <x-docroute-icon name="filter" class="h-4 w-4" /> {{ $advanced ? 'Filter ('.count($advanced).')' : 'Filter' }}
+        </button>
+        <label class="flex min-h-11 items-center gap-1 rounded-lg border border-slate-300 bg-white pl-3 text-sm text-slate-700">
+            <span class="font-semibold">Sort</span>
+            <select name="sort" data-list-select class="rounded-lg border-0 bg-transparent py-2 pl-1 pr-8 text-sm">
+                @foreach(['activity' => 'Latest activity', 'newest' => 'Newest first', 'oldest' => 'Oldest first', 'title_asc' => 'Title A–Z', 'title_desc' => 'Title Z–A'] as $value => $label)
+                    <option value="{{ $value }}" @selected($sort === $value)>{{ $label }}</option>
+                @endforeach
+            </select>
+        </label>
+        <a data-list-navigation data-list-refresh href="{{ request()->fullUrl() }}" title="Refresh document list" aria-label="Refresh document list" class="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-blue-50"><x-docroute-icon name="refresh" class="h-4 w-4" /></a>
+    </form>
+    @error('search')<p class="mb-3 text-sm text-red-700" role="alert">{{ $message }}</p>@enderror
+
+    @include('documents.list-filters')
+
+    <p data-list-loading role="status" hidden class="mb-3 text-sm font-medium text-blue-800">Updating document list…</p>
+    <div data-list-results>
+        @if($documents->isNotEmpty())
+            @include('documents.list-table')
+        @else
+            <section class="rounded-xl border border-slate-200 bg-white px-6 py-12 text-center">
+                <x-docroute-icon name="archive" class="mx-auto mb-3 h-7 w-7 text-blue-700" />
+                @if(filled($search) || $advanced)
+                    <h2 class="font-semibold text-slate-950">No matching documents</h2>
+                    <p class="mt-1 text-sm text-slate-600">Try changing your search or adjusting the applied filters.</p>
+                    <a data-list-navigation href="{{ route('documents.'.$activeTab, $preferences) }}" class="mt-4 inline-block font-semibold text-blue-800 hover:underline">Clear search and filters</a>
+                @else
+                    <h2 class="font-semibold text-slate-950">{{ $activeTab === 'index' ? 'No documents' : 'No '.strtolower($heading) }}</h2>
+                    <p class="mt-1 text-sm text-slate-600">There are currently no documents in this category.</p>
+                @endif
+            </section>
+        @endif
+    </div>
+    <footer class="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-600">
+        <p>Showing {{ number_format($documents->firstItem() ?? 0) }}–{{ number_format($documents->lastItem() ?? 0) }} of {{ number_format($documents->total()) }} documents</p>
+        <form method="GET" action="{{ $listUrl }}" data-list-form>
+            @foreach($advanced + ['search' => $search, 'sort' => $sort] as $key => $value)<input type="hidden" name="{{ $key }}" value="{{ $value }}">@endforeach
+            <label class="font-medium">Rows per page
+                <select name="per_page" data-list-select class="ml-1 rounded-lg border-slate-300 py-2 text-sm">
+                    @foreach([10, 25, 50, 100] as $size)<option value="{{ $size }}" @selected($size === $pageSize)>{{ $size }}</option>@endforeach
+                </select>
+            </label>
+            <noscript><button type="submit" class="ml-2 text-blue-800">Apply</button></noscript>
+        </form>
+        <div data-list-pagination class="w-full">{{ $documents->links() }}</div>
+    </footer>
+</div>
 @endsection

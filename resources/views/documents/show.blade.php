@@ -1,41 +1,71 @@
 @extends('layouts.docroute')
 @section('title', $document->tracking_number)
 @section('content')
-@php($route = $document->currentRoute)
-@php($projection = $route ? null : $document->routingProjection)
-<div class="mb-6 flex flex-wrap items-start justify-between gap-4"><div class="min-w-0"><p class="text-sm font-semibold text-blue-700">{{ $document->tracking_number }}</p>@if($document->legacy_document_id !== null)<p class="mt-1 text-xs text-slate-500">Legacy #{{ $document->legacy_document_id }} · Original {{ $document->original_tracking_number }}</p>@endif<h1 class="mt-2 break-words text-2xl font-bold">{{ $document->title }}</h1></div><x-document-status :status="$document->effectiveStatus()" /></div>
-<div class="grid gap-6 xl:grid-cols-3">
-<div class="space-y-6 xl:col-span-2">
-<section class="rounded-xl border border-slate-200 bg-white p-6" aria-labelledby="details-heading"><h2 id="details-heading" class="mb-4 text-lg font-semibold">Document details</h2><dl class="grid gap-5 sm:grid-cols-2"><div><dt class="text-xs text-slate-500">Original sender</dt><dd class="mt-1 font-medium">{{ $document->creator->name }}</dd></div><div><dt class="text-xs text-slate-500">Created (Manila)</dt><dd class="mt-1">{{ $document->created_at->timezone('Asia/Manila')->format('M d, Y g:i A') }}</dd></div>@if($route)<div><dt class="text-xs text-slate-500">Current holder</dt><dd class="mt-1 font-medium">{{ $route->recipient->name }}</dd></div><div><dt class="text-xs text-slate-500">Current department</dt><dd class="mt-1">{{ $route->toDepartment->display_name }}</dd></div><div><dt class="text-xs text-slate-500">Assignment seen</dt><dd class="mt-1">{{ $route->seen_at?->timezone('Asia/Manila')->format('M d, Y g:i A') ?? 'Not yet viewed by the recipient' }}</dd></div>@if($route->closed_at)<div><dt class="text-xs text-slate-500">Closed by / closed at (Manila)</dt><dd class="mt-1">{{ $route->recipient->name }}<br>{{ $route->closed_at->timezone('Asia/Manila')->format('M d, Y g:i A') }}</dd></div>@endif @endif
-@if($projection?->holder_id)
-<div><dt class="text-xs text-slate-500">Historical holder</dt><dd class="mt-1">{{ $projection->holderName() }}</dd></div>
-<div><dt class="text-xs text-slate-500">Holder department snapshot</dt><dd class="mt-1">{{ $projection->holder_department }}</dd></div>
-@if($projection->linked_employee)<div><dt class="text-xs text-slate-500">Current linked employee</dt><dd class="mt-1">{{ $projection->linked_employee }} &middot; {{ $projection->employee_department }}</dd></div>@endif
-<div><dt class="text-xs text-slate-500">Assignment seen</dt><dd class="mt-1">{{ $projection->seen_at?->timezone('Asia/Manila')->format('M d, Y g:i A') ?? ($projection->delivered_at ? 'Not yet viewed by the recipient' : 'Unknown for imported assignment') }}</dd></div>
-@endif
-@if($archive)<div><dt class="text-xs text-slate-500">Historical department</dt><dd class="mt-1">{{ $archive->department }}</dd></div><div><dt class="text-xs text-slate-500">Original status</dt><dd class="mt-1">{{ ucfirst($archive->status) }}</dd></div>@endif<div class="sm:col-span-2"><dt class="text-xs text-slate-500">Description</dt><dd class="mt-2 whitespace-pre-wrap break-words text-sm leading-6">{{ $document->description ?? 'No description provided.' }}</dd></div></dl><div class="mt-6 border-t border-slate-100 pt-5">@if($document->effectiveStatus() === 'review')<p class="text-sm text-slate-600">Migration review record. Historical details and tracking are read-only.</p>@elseif($route)@include('documents.actions')@if(!auth()->user()->can('receive', $document) && !auth()->user()->can('forward', $document))<p class="text-sm text-slate-500">{{ $route->status === 'closed' ? 'This document is closed. Routing is no longer available.' : 'Only the current recipient can act on this assignment.' }}</p>@endif @elseif($association && in_array($projection->state, ['pending', 'received', 'returned'], true))@include('documents.historical-actions')@elseif($document->effectiveStatus() === 'closed')<p class="text-sm text-slate-600">This historical document is closed.</p>@endif
-@if($document->legacy_document_id !== null && auth()->user()->isAdmin())<a class="mt-2 block text-sm text-blue-700 hover:underline" href="{{ route('admin.migration-review.show', $document) }}">Open Migration Review</a>@endif</div></section>
-@can('forward', $document)
-<section id="forward" class="rounded-xl border border-slate-200 bg-white p-6" aria-labelledby="forward-heading"><h2 id="forward-heading" class="text-lg font-semibold">Forward document</h2><p class="mt-2 text-sm text-slate-500">Send to the next recipient while retaining this tracking number and history.</p><form method="POST" action="{{ route('documents.forward', $document) }}" class="mt-5 space-y-5" x-data @submit="if (!confirm('Forward this document to the selected recipient?')) $event.preventDefault()">@csrf @method('PUT')<input type="hidden" name="route_id" value="{{ $route->id }}"><div><label for="title" class="block text-sm font-medium">Document title (optional change)</label><input id="title" name="title" value="{{ old('title', $document->title) }}" maxlength="255" class="mt-2 w-full rounded-lg border-slate-300"></div>@include('documents.destination-fields')<div><label for="forward_remarks" class="block text-sm font-medium">Forwarding remarks (optional)</label><textarea id="forward_remarks" name="remarks" rows="3" maxlength="5000" class="mt-2 w-full rounded-lg border-slate-300">{{ old('remarks') }}</textarea></div><button class="rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white">Forward document</button></form></section>
-@endcan
+@php
+    $route = $document->currentRoute;
+    $projection = $route ? null : $document->routingProjection;
+    $legacy = $document->legacy_document_id !== null;
+    $status = $document->effectiveStatus();
+    $projectedActions = $association && $projection ? match ($projection->state) {
+        'pending' => ['receive', 'decline'],
+        'received', 'returned' => ['forward', 'close'],
+        default => [],
+    } : [];
+    $actions = array_filter(['decline', 'close', 'receive', 'forward'], fn ($action) =>
+        $route ? auth()->user()->can($action, $document) : in_array($action, $projectedActions, true)
+    );
+    $hasActions = $actions !== [];
+
+@endphp
+
+@include('documents.tracking-breadcrumb')
+<header class="mb-5 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+    <div class="flex min-w-0 items-start gap-3">
+        <span class="rounded-lg bg-blue-50 p-2.5 text-blue-800"><x-docroute-icon /></span>
+        <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="break-all text-sm font-semibold text-blue-800">{{ $document->tracking_number }}</span>
+                @if($legacy)<span class="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700">Legacy</span>@endif
+            </div>
+            <h1 class="mt-1 break-words text-2xl font-bold text-slate-950">{{ $document->title }}</h1>
+            <p class="mt-1 text-sm text-slate-600">Created {{ $document->created_at->timezone('Asia/Manila')->format('M d, Y · g:i A') }} &middot; Manila</p>
+        </div>
+    </div>
+    <x-document-status :status="$status" />
+</header>
+
+<div class="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+    <div class="min-w-0 space-y-4">
+        @include('documents.tracking-overview')
+        <section class="rounded-xl border border-slate-200 bg-white p-4 sm:p-5" aria-labelledby="description-heading">
+            <h2 id="description-heading" class="flex items-center gap-2 font-semibold text-slate-950"><x-docroute-icon class="h-4 w-4 text-blue-800" /> Description</h2>
+            <p class="mt-3 whitespace-pre-wrap border-t border-slate-100 pt-3 text-sm leading-relaxed [overflow-wrap:anywhere]">{{ filled($document->description) ? $document->description : 'No description provided.' }}</p>
+            @if($links)
+                <h3 class="mt-4 text-sm font-semibold text-slate-950">Document links</h3>
+                <ul class="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200">
+                    @foreach($links as $link)
+                        <li><a href="{{ $link['url'] }}" target="_blank" rel="noopener noreferrer"
+                            class="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg px-3 py-2 text-sm text-blue-800 hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">
+                            <span class="min-w-0"><span class="block font-semibold">{{ $link['label'] }}</span><span class="break-all text-xs text-slate-600">{{ $link['host'] }}</span></span>
+                            <span class="shrink-0 font-medium">Open link <span aria-hidden="true">↗</span><span class="sr-only"> in a new tab</span></span>
+                        </a></li>
+                    @endforeach
+                </ul>
+            @endif
+        </section>
+        @if($status === 'review')
+            <p class="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">Migration review record. Historical details and tracking are read-only.</p>
+        @elseif(!$hasActions && $status === 'closed')
+            <p class="text-sm text-slate-600">This document is closed.</p>
+        @elseif(!$hasActions && $route)
+            <p class="text-sm text-slate-600">Only the current recipient can act on this assignment.</p>
+        @endif
+        @if($legacy && auth()->user()->isAdmin())
+            <a class="inline-block text-sm font-medium text-blue-800 hover:underline" href="{{ route('admin.migration-review.show', $document) }}">Open Migration Review</a>
+        @endif
+    </div>
+    @include('documents.tracking-timeline')
 </div>
-<section class="min-w-0 rounded-xl border border-slate-200 bg-white p-6" aria-labelledby="history-heading"><h2 id="history-heading" class="text-lg font-semibold">Tracking history</h2><p class="mt-2 text-xs text-slate-500">Chronological audit trail &middot; Manila time</p><ol class="mt-6 space-y-6 border-l-2 border-blue-100 pl-5">
-@forelse($timeline as $entry)
-@if(isset($entry['log']))
-    @php($log = $entry['log'])
-    <li class="relative break-words"><span class="absolute -left-7 top-1 h-3 w-3 rounded-full border-2 border-white bg-slate-400" aria-hidden="true"></span>
-        <p class="font-semibold">{{ $log->status }} <span class="text-xs font-normal text-slate-500">Legacy · #{{ $log->id }}</span></p>
-        <time datetime="{{ $entry['date']->toIso8601String() }}" class="mt-1 block text-xs text-slate-500">{{ $entry['date']->copy()->timezone('Asia/Manila')->format('M d, Y g:i:s A') }}</time>
-        <p class="mt-1 text-xs text-slate-600">Sender {{ trim("$log->sender_first $log->sender_last") }} (#{{ $log->sender }}) · Receiver {{ trim("$log->receiver_first $log->receiver_last") }} (#{{ $log->receiver }})</p>
-        @if(filled($log->remarks))<p class="mt-2 whitespace-pre-wrap text-sm">{{ $log->remarks }}</p>@endif
-    </li>
-@else
-@php($event = $entry['event'])
-<li class="relative break-words"><span class="absolute -left-7 top-1 h-3 w-3 rounded-full border-2 border-white bg-blue-500" aria-hidden="true"></span><p class="font-semibold">{{ ucwords(str_replace('_', ' ', $event->event_type)) }}@if($document->legacy_document_id !== null) <span class="text-xs font-normal text-slate-500">DocRoute v2</span>@endif</p><time datetime="{{ $event->created_at->toIso8601String() }}" class="mt-1 block text-xs text-slate-500">{{ $event->created_at->timezone('Asia/Manila')->format('M d, Y g:i:s A') }}</time><p class="mt-2 text-sm">{{ $event->context['actor'] }} <span class="text-slate-500">{{ $event->context['actor_department'] ? '('.$event->context['actor_department'].')' : '' }}</span></p><p class="mt-1 text-xs leading-5 text-slate-500">{{ $event->context['sender'] }} / {{ $event->context['from_department'] }} &rarr; {{ $event->context['recipient'] }} / {{ $event->context['to_department'] }}</p>@if($event->event_type === 'title_changed')<p class="mt-2 text-sm"><span class="text-slate-500">Previous title:</span> {{ $event->previous_value['title'] }}<br><span class="text-slate-500">New title:</span> {{ $event->new_value['title'] }}</p>@endif @if($event->remarks)<p class="mt-2 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm leading-6">{{ $event->remarks }}</p>@endif</li>
-@endif
-@empty
-<li class="text-sm text-slate-500">No verified tracking history.</li>
-@endforelse
-</ol></section>
-</div>
+
+@include('documents.routing-action-bar')
 @endsection

@@ -11,26 +11,42 @@ use App\Services\DocumentWorkflow;
 use App\Services\LegacyMigrationReview;
 use App\Services\LegacyRecordLinks;
 use App\Services\LegacyRoutingEvidence;
+use App\Support\DocumentDescriptionLinks;
+use App\Support\DocumentOverview;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class DocumentController extends Controller
 {
+    private const LIST_ROUTES = [
+        'incoming' => 'Incoming',
+        'outgoing' => 'Outgoing',
+        'pending' => 'Pending',
+        'unseen' => 'Unseen',
+        'index' => 'All Documents',
+        'historical' => 'Historical Records',
+    ];
+
+    private const SORTS = [
+        'activity' => ['updated_at', 'desc'],
+        'newest' => ['created_at', 'desc'],
+        'oldest' => ['created_at', 'asc'],
+        'title_asc' => ['title', 'asc'],
+        'title_desc' => ['title', 'desc'],
+    ];
+
     public function index(Request $request, string $folder = 'all'): View
     {
         Gate::authorize('viewAny', Document::class);
-        $filters = $request->validate([
-            'search' => ['nullable', 'string', 'max:100'], 'status' => ['nullable', 'in:pending,received,returned,closed,review'],
-            'department_id' => ['nullable', 'integer', 'exists:departments,id'],
-            'from' => ['nullable', 'date_format:Y-m-d'],
-            'to' => array_merge(['nullable', 'date_format:Y-m-d'], $request->filled('from') ? ['after_or_equal:from'] : []),
-        ]);
-        $query = Document::query()->with(['creator', 'currentRoute.sender', 'currentRoute.recipient', 'currentRoute.fromDepartment', 'currentRoute.toDepartment',
+        $filters = $request->validate($this->listRules($request->query()));
+        $query = Document::query()->with(['creator.department', 'currentRoute.sender', 'currentRoute.recipient', 'currentRoute.fromDepartment', 'currentRoute.toDepartment',
             'routingProjection' => fn ($projection) => $projection->withHolder()]);
         if (in_array($folder, ['incoming', 'outgoing', 'pending', 'unseen'], true)) {
             $query->queue($request->user(), $folder);
@@ -62,10 +78,41 @@ class DocumentController extends Controller
             $query->where('created_at', '<=', Carbon::parse($filters['to'], 'Asia/Manila')->endOfDay()->utc());
         }
 
+        $sort = $filters['sort'] ?? 'activity';
+        $pageSize = (int) ($filters['per_page'] ?? 25);
+        [$column, $direction] = self::SORTS[$sort];
+        $query->orderBy($column, $direction)->orderBy('id', $direction);
+
+        $documents = $query->paginate($pageSize)->appends($filters);
+        if ($documents->currentPage() > $documents->lastPage()) {
+            $documents = $query->paginate($pageSize, ['*'], 'page', $documents->lastPage())->appends($filters);
+        }
+        $user = $request->user();
+        $documentCounts = app(DocumentOverview::class)->forUser($user);
+        $workspace = Document::visibleTo($user)->toBase()
+            ->selectRaw('COUNT(*) AS all_count, COUNT(legacy_document_id) AS historical_count')->first();
+        $unseenIds = $folder === 'unseen' ? $documents->pluck('id')->all() : [];
+        if ($folder !== 'unseen' && $documentCounts['unseen'] > 0 && $documents->isNotEmpty()) {
+            $unseenIds = Document::queue($user, 'unseen')->whereKey($documents->pluck('id'))->pluck('id')->all();
+        }
+
         return view('documents.index', [
-            'documents' => $query->latest('updated_at')->orderByDesc('id')->paginate(15)->withQueryString(),
+            'documents' => $documents, 'filters' => $filters, 'sort' => $sort, 'pageSize' => $pageSize,
+            'documentCounts' => $documentCounts, 'workspace' => $workspace, 'unseenIds' => array_fill_keys($unseenIds, true),
             'departments' => Department::orderBy('name')->get(['id', 'code', 'name']), 'folder' => $folder,
         ]);
+    }
+
+    private function listRules(array $input): array
+    {
+        return [
+            'search' => ['nullable', 'string', 'max:100'], 'status' => ['nullable', 'in:pending,received,returned,closed,review'],
+            'department_id' => ['nullable', 'integer', 'exists:departments,id'],
+            'from' => ['nullable', 'date_format:Y-m-d'],
+            'to' => array_merge(['nullable', 'date_format:Y-m-d'], filled($input['from'] ?? null) ? ['after_or_equal:from'] : []),
+            'sort' => ['nullable', Rule::in(array_keys(self::SORTS))],
+            'per_page' => ['nullable', 'integer', Rule::in([10, 25, 50, 100])],
+        ];
     }
 
     private function legacyAuthor(): Builder
@@ -92,7 +139,7 @@ class DocumentController extends Controller
     public function show(Request $request, Document $document, DocumentWorkflow $workflow, LegacyMigrationReview $legacy): View
     {
         $document = $workflow->view($request->user(), $document);
-        $document->load(['creator', 'currentRoute.sender', 'currentRoute.recipient', 'currentRoute.fromDepartment', 'currentRoute.toDepartment', 'events',
+        $document->load(['creator.department', 'currentRoute.sender', 'currentRoute.recipient', 'currentRoute.fromDepartment', 'currentRoute.toDepartment', 'events',
             'routingProjection' => fn ($projection) => $projection->withHolder()]);
 
         $timeline = $document->events->map(fn ($event) => ['date' => $event->created_at, 'event' => $event]);
@@ -108,7 +155,14 @@ class DocumentController extends Controller
             ? LegacyRecordLinks::routingAssociation($request->user())->where('a.legacy_user_id', $document->routingProjection->holder_id)->value('a.id')
             : null;
 
-        return view('documents.show', compact('document', 'timeline', 'archive', 'association')
+        $return = $this->listReturn($request);
+        $returnTo = $return['url'] ?? route('documents.index');
+        $documentOrigin = $return['category'] ?? 'index';
+        $originLabel = self::LIST_ROUTES[$documentOrigin];
+        $returnContext = $return ? ['return_to' => $returnTo] : [];
+        $links = DocumentDescriptionLinks::from($document->description);
+
+        return view('documents.show', compact('document', 'timeline', 'archive', 'association', 'returnTo', 'documentOrigin', 'originLabel', 'returnContext', 'links')
             + (Gate::allows('forward', $document) || ($association && in_array($document->effectiveStatus(), ['received', 'returned'], true)) ? $this->destinations() : []));
     }
 
@@ -125,13 +179,17 @@ class DocumentController extends Controller
         ]);
         $workflow->continueHistorical($request->user(), $document, $action, $data);
 
-        return to_route($action === 'decline' ? 'documents.incoming' : 'documents.show', $action === 'decline' ? [] : [$document])
-            ->with('success', match ($action) {
-                'receive' => 'Document received.',
-                'decline' => 'Document declined and returned to the previous sender.',
-                'forward' => 'Document forwarded.',
-                'close' => 'Document closed.',
-            });
+        $return = $this->listReturn($request);
+        $response = $action === 'decline'
+            ? redirect()->to($return['url'] ?? route('documents.incoming'))
+            : $this->trackingRedirect($request, $document);
+
+        return $response->with('success', match ($action) {
+            'receive' => 'Document received.',
+            'decline' => 'Document declined and returned to the previous sender.',
+            'forward' => 'Document forwarded.',
+            'close' => 'Document closed.',
+        });
     }
 
     public function receive(DocumentActionRequest $request, Document $document, DocumentWorkflow $workflow): RedirectResponse
@@ -148,7 +206,7 @@ class DocumentController extends Controller
     {
         $workflow->transition($request->user(), $document, 'forward', $request->validated());
 
-        return to_route('documents.show', $document)->with('success', 'Document forwarded.');
+        return $this->trackingRedirect($request, $document)->with('success', 'Document forwarded.');
     }
 
     public function close(DocumentActionRequest $request, Document $document, DocumentWorkflow $workflow): RedirectResponse
@@ -160,11 +218,49 @@ class DocumentController extends Controller
     {
         $workflow->transition($request->user(), $document, $action, $request->validated());
 
-        return to_route('documents.show', $document)->with('success', match ($action) {
+        return $this->trackingRedirect($request, $document)->with('success', match ($action) {
             'receive' => 'Document received.',
             'decline' => 'Document declined and returned to the previous sender.',
             'close' => 'Document closed.',
         });
+    }
+
+    private function listReturn(Request $request): ?array
+    {
+        $url = $request->query('return_to');
+        if (! is_string($url) || strlen($url) > 2048 || ! str_starts_with($url, '/')
+            || str_starts_with($url, '//') || str_contains($url, '\\') || preg_match('/[[:cntrl:] ]/', $url)) {
+            return null;
+        }
+        $parts = parse_url($url);
+        if ($parts === false || isset($parts['fragment'])) {
+            return null;
+        }
+        foreach (array_keys(self::LIST_ROUTES) as $name) {
+            if (($parts['path'] ?? null) !== parse_url(route('documents.'.$name), PHP_URL_PATH)) {
+                continue;
+            }
+            parse_str($parts['query'] ?? '', $input);
+            $rules = $this->listRules($input) + ['page' => ['nullable', 'integer', 'min:1']];
+            $validator = Validator::make($input, $rules);
+            if (array_diff_key($input, $rules) || $validator->fails()) {
+                return null;
+            }
+
+            return [
+                'url' => route('documents.'.$name, $validator->validated(), false),
+                'category' => $name,
+            ];
+        }
+
+        return null;
+    }
+
+    private function trackingRedirect(Request $request, Document $document): RedirectResponse
+    {
+        $return = $this->listReturn($request);
+
+        return to_route('documents.show', ['document' => $document] + ($return ? ['return_to' => $return['url']] : []));
     }
 
     private function destinations(): array

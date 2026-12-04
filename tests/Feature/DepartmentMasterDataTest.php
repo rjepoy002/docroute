@@ -75,7 +75,7 @@ class DepartmentMasterDataTest extends TestCase
             'title' => 'Forward dropdown', 'department_id' => $department->id, 'recipient_id' => $user->id,
         ]);
         $this->actingAs($user)->put(route('documents.receive', $document), ['route_id' => $document->current_route_id])->assertRedirect();
-        $this->get(route('documents.show', $document))->assertOk()->assertSee('id="forward"', false)->assertSee($label);
+        $this->get(route('documents.show', $document))->assertOk()->assertSee('id="routing-forward"', false)->assertSee($label);
     }
 
     public function test_employees_cannot_manage_department_records(): void

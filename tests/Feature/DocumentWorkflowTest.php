@@ -372,7 +372,159 @@ class DocumentWorkflowTest extends TestCase
         for ($i = 0; $i < 15; $i++) {
             $this->send();
         }
-        $this->get(route('documents.outgoing', ['search' => 'memorandum']))->assertOk()->assertViewHas('documents', fn ($page) => $page->count() === 15 && $page->total() === 16)->assertSee('search=memorandum');
+        $this->get(route('documents.outgoing', ['search' => 'memorandum', 'per_page' => 10]))
+            ->assertOk()->assertViewHas('documents', fn ($page) => $page->count() === 10 && $page->total() === 16)->assertSee('search=memorandum');
+    }
+
+    public function test_document_list_controls_preserve_authorized_state_and_do_not_mark_items_seen(): void
+    {
+        $document = $this->send();
+        $list = route('documents.incoming', ['status' => 'pending', 'sort' => 'title_asc', 'per_page' => 50, 'page' => 99], false);
+        $this->actingAs($this->recipient)->get($list)->assertOk()
+            ->assertViewHas('documents', fn ($page) => $page->currentPage() === 1 && $page->perPage() === 50)
+            ->assertSee('Filter (1)')->assertSee('data-document-tracking', false)
+            ->assertSee('Unseen </span>', false);
+        $this->assertNull($document->currentRoute->fresh()->seen_at);
+        $this->getJson(route('documents.incoming', ['per_page' => 11]))->assertUnprocessable()->assertJsonValidationErrors('per_page');
+        $this->getJson(route('documents.incoming', ['sort' => 'tracking_number']))->assertUnprocessable()->assertJsonValidationErrors('sort');
+        $this->get(route('documents.show', ['document' => $document, 'return_to' => $list]))->assertOk()
+            ->assertSee($list);
+        $this->assertNotNull($document->currentRoute->fresh()->seen_at);
+        $this->get(route('documents.show', ['document' => $document, 'return_to' => '//outside.example/documents']))
+            ->assertOk()->assertDontSee('outside.example');
+        $this->get(route('documents.incoming'))->assertOk()->assertDontSee('Unseen </span>', false);
+    }
+
+    public function test_native_tracking_keeps_current_status_in_header_and_one_title_per_event(): void
+    {
+        $document = $this->send();
+        $origin = '/documents/incoming?per_page=50';
+        $this->actingAs($this->recipient);
+        $response = $this->get(route('documents.show', ['document' => $document, 'return_to' => $origin]))->assertOk();
+        $html = new \DOMDocument;
+        $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($html);
+        $badge = "span[contains(@class,'ring-inset')]";
+        $this->assertSame(1, $xpath->query("//header[h1 or .//h1]//{$badge}[normalize-space()='Pending']")->length);
+        $this->assertSame(0, $xpath->query("//footer[@aria-label='Document actions']//$badge")->length);
+        $this->assertSame(['Created', 'Sent', 'Seen'], array_map(
+            fn ($node) => trim($node->textContent),
+            iterator_to_array($xpath->query("//*[@id='tracking-history']/ol/li/p[1]"))
+        ));
+        $this->assertSame(1, $xpath->query("//*[@id='tracking-history']/ol/li/div[dl]/svg[@aria-hidden='true']")->length);
+        $this->assertSame(1, $xpath->query("//nav[@aria-label='Breadcrumb']//a[@data-document-list-return and @href='$origin']")->length);
+        $this->assertSame(0, $xpath->query("//footer[@aria-label='Document actions']//a")->length);
+        $this->assertSame(2, $xpath->query('//footer//button[@data-routing-open]')->length);
+        $this->get($origin)->assertOk()->assertSee('ring-amber-600/20', false);
+    }
+
+    public function test_tracking_sidebar_and_breadcrumb_use_only_the_validated_origin(): void
+    {
+        $document = $this->send();
+        $this->actingAs($this->sender);
+        $parameters = [
+            'search' => 'memo', 'status' => 'pending', 'department_id' => $this->destination->id,
+            'from' => '2026-01-01', 'to' => '2026-12-31', 'sort' => 'oldest', 'per_page' => 50, 'page' => 3,
+        ];
+        foreach (['incoming', 'outgoing', 'pending', 'unseen', 'index', 'historical'] as $category) {
+            $origin = route('documents.'.$category, $parameters, false);
+            $response = $this->get(route('documents.show', ['document' => $document, 'return_to' => $origin]))->assertOk();
+            $html = new \DOMDocument;
+            $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+            $xpath = new \DOMXPath($html);
+            $current = $xpath->query("//aside[@id='application-sidebar']//a[@aria-current='location']");
+            $this->assertSame(1, $current->length);
+            $this->assertSame(route('documents.'.$category), $current->item(0)->getAttribute('href'));
+            $breadcrumb = $xpath->query("//nav[@aria-label='Breadcrumb']//a[@data-document-list-return]");
+            $this->assertSame($origin, $breadcrumb->item(0)->getAttribute('href'));
+            $this->assertSame($document->tracking_number, $xpath->evaluate("string(//nav[@aria-label='Breadcrumb']//li[@aria-current='page'])"));
+            $this->assertSame(0, $xpath->query("//footer[@aria-label='Document actions']")->length);
+        }
+
+        foreach ([[], ['return_to' => '//outside.example/documents'], ['return_to' => '/documents/pending?sort=invalid']] as $origin) {
+            $this->get(route('documents.show', ['document' => $document] + $origin))->assertOk()
+                ->assertViewHas('documentOrigin', 'index')->assertViewHas('returnContext', [])
+                ->assertDontSee('data-document-list-return', false);
+        }
+        $this->get(route('documents.outgoing'))->assertOk()
+            ->assertSee('aria-current="page"', false)->assertDontSee('aria-current="location"', false);
+    }
+
+    public function test_tracking_returns_to_the_validated_list_after_an_action(): void
+    {
+        $document = $this->send();
+        $return = route('documents.pending', ['search' => 'memo', 'status' => 'pending', 'sort' => 'newest', 'per_page' => 50, 'page' => 2], false);
+        $this->actingAs($this->recipient)->get(route('documents.show', ['document' => $document, 'return_to' => $return]))
+            ->assertOk()->assertViewHas('documentOrigin', 'pending')->assertSee($return);
+        $this->put(route('documents.receive', ['document' => $document, 'return_to' => $return]), [
+            'route_id' => $document->current_route_id,
+        ])->assertRedirect(route('documents.show', ['document' => $document, 'return_to' => $return]));
+        $this->get($return)->assertOk()->assertViewHas('documents', fn ($page) => $page->total() === 0);
+        $this->get(route('documents.show', ['document' => $document, 'return_to' => '/documents/pending?per_page=99999']))
+            ->assertOk()->assertViewHas('originLabel', 'All Documents')->assertDontSee('per_page=99999');
+    }
+
+    public function test_tracking_action_modals_keep_single_native_forms_and_reopen_only_the_failed_action(): void
+    {
+        $document = $this->send();
+        $origin = '/documents/incoming?status=pending&per_page=50';
+        $tracking = route('documents.show', ['document' => $document, 'return_to' => $origin]);
+        $parameters = ['document' => $document, 'return_to' => $origin, 'routing_modal' => '1'];
+        $this->actingAs($this->sender)->get($tracking)->assertOk()->assertDontSee('data-routing-open', false);
+        $response = $this->actingAs($this->recipient)->get($tracking)->assertOk()
+            ->assertSee('data-routing-open="routing-receive"', false)
+            ->assertSee('data-routing-open="routing-decline"', false)
+            ->assertDontSee('id="document-actions"', false)->assertDontSee('data-routing-open="routing-forward"', false)
+            ->assertSee('name="_method" value="PUT"', false)->assertSee('name="route_id"', false);
+        foreach (['receive', 'decline'] as $action) {
+            $this->assertSame(1, substr_count($response->getContent(), 'action="'.e(route('documents.'.$action, $parameters)).'"'));
+        }
+
+        $this->put(route('documents.decline', $parameters), ['route_id' => $document->current_route_id])
+            ->assertRedirect($tracking)->assertSessionHasErrors(['reason'], null, 'routing_action')
+            ->assertSessionHas('routing_modal', 'decline');
+        $this->get($tracking)->assertOk()->assertSee('data-routing-reopen', false)->assertSee('routing-decline-reason-error')
+            ->assertViewHas('documentOrigin', 'incoming');
+
+        $this->put(route('documents.receive', $parameters), ['route_id' => $document->current_route_id])->assertRedirect($tracking);
+        $this->get($tracking)->assertOk()->assertSee('data-routing-open="routing-forward"', false)
+            ->assertSee('data-routing-open="routing-close"', false)->assertDontSee('data-routing-open="routing-receive"', false);
+        $this->put(route('documents.forward', $parameters), [
+            'route_id' => $document->current_route_id, 'department_id' => $this->destination->id,
+            'recipient_id' => 99999, 'remarks' => 'Keep this forwarding note',
+        ])->assertRedirect($tracking)->assertSessionHas('routing_modal', 'forward')
+            ->assertSessionHasErrors(['recipient_id'], null, 'routing_action');
+        $this->get($tracking)->assertOk()->assertSee('data-routing-reopen', false)
+            ->assertSee('Keep this forwarding note')->assertSee('recipient-error');
+    }
+
+    public function test_tracking_preserves_description_and_renders_only_valid_external_web_links(): void
+    {
+        $drive = 'https://drive.google.com/file/d/example?foo=1&bar=2#section';
+        $description = "1. Review ($drive).\n2. $drive\nhttp://example.test/report.\n<script>alert(1)</script>\njavascript:danger file:///tmp/private data:text/plain,x";
+        $document = app(DocumentWorkflow::class)->create($this->sender, array_replace($this->payload(), ['description' => $description]));
+        $response = $this->actingAs($this->sender)->get(route('documents.show', $document))
+            ->assertOk()->assertSee($description)->assertSee('Document links')
+            ->assertSee('rel="noopener noreferrer"', false)->assertSee('href="http://example.test/report"', false)
+            ->assertDontSee('<script>alert(1)</script>', false)->assertDontSee('href="javascript:', false)
+            ->assertDontSee('href="file:', false)->assertDontSee('href="data:', false)
+            ->assertDontSee('Historical record information');
+        $this->assertSame(1, substr_count($response->getContent(), 'href="'.e($drive).'"'));
+    }
+
+    public function test_document_list_page_sizes_and_title_sort_use_the_authorized_paginator(): void
+    {
+        foreach (['Zebra memo', 'Alpha memo'] as $title) {
+            app(DocumentWorkflow::class)->create($this->sender, array_replace($this->payload(), ['title' => $title]));
+        }
+        $this->actingAs($this->recipient);
+        foreach ([10, 25, 50, 100] as $size) {
+            $this->get(route('documents.incoming', ['sort' => 'title_asc', 'per_page' => $size]))
+                ->assertOk()->assertViewHas('documents', fn ($page) => $page->perPage() === $size
+                    && $page->pluck('title')->all() === ['Alpha memo', 'Zebra memo']);
+        }
+        $this->get(route('documents.incoming', ['sort' => 'title_desc']))->assertOk()
+            ->assertViewHas('documents', fn ($page) => $page->pluck('title')->all() === ['Zebra memo', 'Alpha memo']);
     }
 
     public function test_dashboard_and_sidebar_share_real_user_specific_counts(): void

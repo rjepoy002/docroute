@@ -6,6 +6,12 @@
         @case('building') <path d="M4 21V3h16v18M2 21h20M9 21v-4h6v4M8 7h1m6 0h1M8 11h1m6 0h1"/> @break
         @case('bell') <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/> @break
         @case('menu') <path d="M4 6h16M4 12h16M4 18h16"/> @break
+        @case('search') <circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/> @break
+        @case('filter') <path d="M4 5h16l-6 7v6l-4 2v-8z"/> @break
+        @case('refresh') <path d="M20 7v5h-5M4 17v-5h5m10-3a8 8 0 0 0-13-3m-1 9a8 8 0 0 0 13 3"/> @break
+        @case('chevron-right') <path d="m9 6 6 6-6 6"/> @break
+        @case('arrow-left') <path d="M19 12H5m0 0 6-6m-6 6 6 6"/> @break
+        @case('arrow-right') <path d="M5 12h14m0 0-6-6m6 6-6 6"/> @break
         @case('close') <path d="m6 6 12 12M6 18 18 6"/> @break
         @case('logout') <path d="M9 4H4v16h5m6-12 4 4-4 4M8 12h12"/> @break
         @case('incoming') <path d="M12 3v12m-4-4 4 4 4-4M4 14v6h16v-6"/> @break

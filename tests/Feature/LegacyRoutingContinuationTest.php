@@ -193,6 +193,60 @@ class LegacyRoutingContinuationTest extends TestCase
         $this->assertDatabaseHas('document_events', ['document_id' => $document->id, 'event_type' => 'closed', 'actor_id' => $sender->id]);
     }
 
+    public function test_projected_modal_preserves_integrity_fields_and_decline_returns_to_origin(): void
+    {
+        $document = $this->archive(1, [['Pending', 1, 2]]);
+        $this->publish();
+        $employee = $this->employee();
+        $association = $this->link($employee, 2);
+        $origin = '/documents/pending?sort=oldest&per_page=50';
+        $tracking = route('documents.show', ['document' => $document, 'return_to' => $origin]);
+        $parameters = ['document' => $document, 'action' => 'decline', 'return_to' => $origin, 'routing_modal' => '1'];
+        $response = $this->actingAs($employee)->get($tracking)->assertOk()
+            ->assertSee('data-routing-open="routing-decline"', false)
+            ->assertSee('name="association_id" value="'.$association.'"', false)
+            ->assertSee('name="version" value="1"', false)->assertDontSee('name="route_id"', false);
+        $this->assertSame(1, substr_count($response->getContent(), 'action="'.e(route('documents.historical.action', $parameters)).'"'));
+
+        $this->put(route('documents.historical.action', $parameters), [
+            'association_id' => $association, 'version' => 999, 'reason' => 'Keep this historical reason',
+        ])->assertRedirect($tracking)->assertSessionHas('routing_modal', 'decline')
+            ->assertSessionHasErrors(['version'], null, 'routing_action');
+        $this->get($tracking)->assertOk()->assertSee('Keep this historical reason')->assertSee('data-routing-reopen', false);
+        $this->put(route('documents.historical.action', $parameters), [
+            'association_id' => $association, 'version' => 1, 'reason' => 'Return verified',
+        ])->assertRedirect($origin);
+    }
+
+    public function test_legacy_tracking_preserves_repeated_status_events_and_original_references(): void
+    {
+        $document = $this->archive(1, [
+            ['Pending', 1, 2], ['Received', 1, 2], ['Pending', 2, 3],
+            ['Received', 2, 3], ['Pending', 3, 2],
+        ]);
+        $this->publish();
+        $employee = $this->employee();
+        $this->link($employee, 2);
+        $response = $this->actingAs($employee)->get(route('documents.show', [
+            'document' => $document, 'return_to' => '/documents/historical?search=Sample',
+        ]))->assertOk()->assertViewHas('documentOrigin', 'historical')
+            ->assertViewHas('returnTo', '/documents/historical?search=Sample')
+            ->assertSee('data-routing-open="routing-receive"', false);
+        $html = new \DOMDocument;
+        $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($html);
+        $this->assertSame(1, $xpath->query("//nav[@aria-label='Breadcrumb']//a[@data-document-list-return and @href='/documents/historical?search=Sample']")->length);
+        $events = "//*[@id='tracking-history']/ol/li";
+        $this->assertSame(0, $xpath->query("$events//span[contains(@class,'ring-inset')]")->length);
+        $this->assertSame(['Pending', 'Received', 'Pending', 'Received', 'Pending'], array_map(
+            fn ($node) => trim($node->textContent),
+            iterator_to_array($xpath->query("$events/p[1]"))
+        ));
+        $this->assertSame(3, $xpath->query("$events/div[dl]/svg[@aria-hidden='true']")->length);
+        $response->assertSeeInOrder(['#101', '#102', '#103', '#104', '#105'])
+            ->assertSee('Historic 1 (#1)')->assertSee('Historic 2 (#2)');
+    }
+
     private function employee(): User
     {
         return User::factory()->create(['department_id' => $this->department->id, 'google_id' => fake()->unique()->uuid()]);
