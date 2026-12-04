@@ -10,6 +10,7 @@ use App\Http\Controllers\Admin\UserController;
 use App\Http\Controllers\Auth\GoogleOAuthController;
 use App\Http\Controllers\Auth\GoogleOnboardingController;
 use App\Http\Controllers\Auth\LegacyTransitionController;
+use App\Http\Controllers\DocumentAttachmentController;
 use App\Http\Controllers\DocumentController;
 use App\Http\Controllers\LegacyNotificationController;
 use App\Http\Controllers\LegacyRecordsController;
@@ -32,6 +33,8 @@ Route::middleware(['auth', 'verified', 'active', 'profile.complete', 'cache.head
     Route::get('create', [DocumentController::class, 'create'])->name('create');
     Route::post('/', [DocumentController::class, 'store'])->name('store');
     Route::get('{document}', [DocumentController::class, 'show'])->name('show');
+    Route::get('{document}/attachments/{attachment}/preview', [DocumentAttachmentController::class, 'preview'])->whereUuid('attachment')->name('attachments.preview');
+    Route::get('{document}/attachments/{attachment}/download', [DocumentAttachmentController::class, 'download'])->whereUuid('attachment')->name('attachments.download');
     Route::put('{document}/historical/{action}', [DocumentController::class, 'continueHistorical'])
         ->whereIn('action', ['receive', 'decline', 'forward', 'close'])->name('historical.action');
     foreach (['receive', 'decline', 'forward', 'close'] as $action) {

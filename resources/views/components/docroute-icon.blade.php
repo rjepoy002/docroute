@@ -25,6 +25,7 @@
         @case('completed') <circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/> @break
         @case('archive') <path d="M3 4h18v5H3zM5 9v11h14V9m-9 4h4"/> @break
         @case('view') <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/> @break
+        @case('camera') <path d="M3 6h4l2-3h6l2 3h4v14H3z"/><circle cx="12" cy="13" r="3.5"/> @break
         @case('unlink') <path d="m4 4 16 16M8.5 8.5l-2 2a4 4 0 1 0 5.7 5.7l1-1m2.3-7.7 1-1a4 4 0 0 1 5.7 5.7l-2 2"/> @break
         @default <path d="M14 2H5v20h14V7zM14 2v5h5M8 12h8M8 16h6"/>
     @endswitch

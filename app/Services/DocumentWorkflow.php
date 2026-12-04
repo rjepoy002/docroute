@@ -8,9 +8,14 @@ use App\Models\DocumentEvent;
 use App\Models\DocumentRoute;
 use App\Models\LegacyRoutingProjection;
 use App\Models\User;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use RuntimeException;
+use Throwable;
 
 class DocumentWorkflow
 {
@@ -19,18 +24,71 @@ class DocumentWorkflow
     public function create(User $actor, array $data): Document
     {
         Gate::forUser($actor)->authorize('create', Document::class);
+        $token = isset($data['creation_token']) ? strtolower($data['creation_token']) : null;
+        $existing = fn () => $token === null ? null : Document::where('created_by', $actor->id)->where('creation_token', $token)->first();
+        if ($document = $existing()) {
+            return $document;
+        }
+
         // Intentionally outside the atomic document/route/event transaction.
         $number = $this->numbers->reserve();
+        $disk = empty($data['attachments']) ? null : Storage::disk('local');
+        $paths = [];
+        $attachments = [];
 
-        return DB::transaction(function () use ($actor, $data, $number) {
-            [$sender, $recipient] = $this->participants($actor, (int) $data['recipient_id'], (int) $data['department_id']);
-            $document = Document::create($number + ['title' => $data['title'], 'description' => $data['description'] ?? null, 'created_by' => $sender->id]);
-            $route = $this->assign($document, $sender, $recipient, $data['remarks'] ?? null);
-            $this->event($document, $route, $sender, 'created', new: ['title' => $document->title, 'description' => $document->description]);
-            $this->event($document, $route, $sender, 'sent', remarks: $data['remarks'] ?? null);
+        try {
+            foreach ($data['attachments'] ?? [] as $index => $file) {
+                $internalName = (string) Str::uuid();
+                $path = $paths[] = 'document-attachments/'.$internalName;
+                if (! $disk->putFileAs('document-attachments', $file, $internalName, 'private')) {
+                    throw new RuntimeException('Could not store the document attachment.');
+                }
+                $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
+                $name = preg_replace('/[\x00-\x1F\x7F]/', '', $name);
+                $attachments[] = [
+                    'uploaded_by' => $actor->id,
+                    'original_filename' => Str::limit($name ?: 'Attachment', 255, ''),
+                    'storage_path' => $path,
+                    'mime_type' => $file->getMimeType(),
+                    'size_bytes' => $file->getSize(),
+                    'source' => $data['attachment_sources'][$index] ?? 'upload',
+                    'display_order' => count($attachments) + 1,
+                ];
+            }
 
-            return $document;
-        }, 3);
+            return DB::transaction(function () use ($actor, $data, $number, $token, $attachments) {
+                [$sender, $recipient] = $this->participants($actor, (int) $data['recipient_id'], (int) $data['department_id']);
+                $document = Document::create($number + [
+                    'title' => $data['title'],
+                    'description' => $data['description'] ?? null,
+                    'document_type' => $data['document_type'] ?? null,
+                    'priority' => $data['priority'] ?? 'Normal',
+                    'creation_token' => $token,
+                    'created_by' => $sender->id,
+                ]);
+                $route = $this->assign($document, $sender, $recipient, $data['remarks'] ?? null);
+                $this->event($document, $route, $sender, 'created', new: ['title' => $document->title, 'description' => $document->description]);
+                $this->event($document, $route, $sender, 'sent', remarks: $data['remarks'] ?? null);
+                $document->attachments()->createMany($attachments);
+
+                return $document;
+            }, 3);
+        } catch (Throwable $failure) {
+            foreach ($paths as $path) {
+                try {
+                    if (! $disk->delete($path)) {
+                        report(new RuntimeException('Could not clean up staged attachment '.$path));
+                    }
+                } catch (Throwable $cleanupFailure) {
+                    report($cleanupFailure);
+                }
+            }
+            if ($failure instanceof UniqueConstraintViolationException && ($document = $existing())) {
+                return $document;
+            }
+
+            throw $failure;
+        }
     }
 
     public function transition(User $actor, Document $document, string $action, array $data): Document

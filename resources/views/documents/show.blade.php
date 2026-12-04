@@ -53,6 +53,7 @@
                 </ul>
             @endif
         </section>
+        @include('documents.attachments')
         @if($status === 'review')
             <p class="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">Migration review record. Historical details and tracking are read-only.</p>
         @elseif(!$hasActions && $status === 'closed')

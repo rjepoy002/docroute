@@ -12,7 +12,9 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 
 class Document extends Model
 {
-    protected $fillable = ['document_number_id', 'tracking_number', 'title', 'description', 'created_by', 'current_route_id'];
+    protected $fillable = ['document_number_id', 'tracking_number', 'title', 'description', 'created_by', 'current_route_id', 'document_type', 'priority', 'creation_token'];
+
+    protected $hidden = ['creation_token'];
 
     protected function casts(): array
     {
@@ -32,6 +34,11 @@ class Document extends Model
     public function routes(): HasMany
     {
         return $this->hasMany(DocumentRoute::class);
+    }
+
+    public function attachments(): HasMany
+    {
+        return $this->hasMany(DocumentAttachment::class)->orderBy('display_order');
     }
 
     public function events(): HasMany

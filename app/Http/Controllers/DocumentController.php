@@ -13,6 +13,7 @@ use App\Services\LegacyRecordLinks;
 use App\Support\DocumentDescriptionLinks;
 use App\Support\DocumentOverview;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -125,20 +126,24 @@ class DocumentController extends Controller
     {
         Gate::authorize('create', Document::class);
 
-        return view('documents.create', $this->destinations());
+        return view('documents.create', $this->destinations(includeProfileNames: true));
     }
 
-    public function store(SendDocumentRequest $request, DocumentWorkflow $workflow): RedirectResponse
+    public function store(SendDocumentRequest $request, DocumentWorkflow $workflow): RedirectResponse|JsonResponse
     {
         $document = $workflow->create($request->user(), $request->validated());
 
-        return to_route('documents.show', $document)->with('success', 'Document sent. Tracking number: '.$document->tracking_number);
+        $request->session()->flash('success', 'Document sent. Tracking number: '.$document->tracking_number);
+
+        return $request->expectsJson()
+            ? response()->json(['redirect' => route('documents.show', $document)])
+            : to_route('documents.show', $document);
     }
 
     public function show(Request $request, Document $document, DocumentWorkflow $workflow, LegacyMigrationReview $legacy): View
     {
         $document = $workflow->view($request->user(), $document);
-        $document->load(['creator.department', 'currentRoute.sender', 'currentRoute.recipient', 'currentRoute.fromDepartment', 'currentRoute.toDepartment', 'events',
+        $document->load(['creator.department', 'currentRoute.sender', 'currentRoute.recipient', 'currentRoute.fromDepartment', 'currentRoute.toDepartment', 'events', 'attachments',
             'routingProjection' => fn ($projection) => $projection->withHolder()]);
 
         $timeline = $document->events->map(fn ($event) => ['date' => $event->created_at, 'event' => $event]);
@@ -276,11 +281,16 @@ class DocumentController extends Controller
         return to_route('documents.show', ['document' => $document] + ($return ? ['return_to' => $return['url']] : []));
     }
 
-    private function destinations(): array
+    private function destinations(bool $includeProfileNames = false): array
     {
+        $recipientColumns = ['id', 'name', 'department_id'];
+        if ($includeProfileNames) {
+            $recipientColumns = [...$recipientColumns, 'first_name', 'middle_initial', 'last_name'];
+        }
+
         return [
             'departments' => Department::where('is_active', true)->orderBy('name')->get(['id', 'code', 'name']),
-            'recipients' => User::where('is_active', true)->whereHas('department', fn ($query) => $query->where('is_active', true))->orderBy('name')->get(['id', 'name', 'department_id']),
+            'recipients' => User::where('is_active', true)->whereHas('department', fn ($query) => $query->where('is_active', true))->orderBy('name')->get($recipientColumns),
         ];
     }
 }

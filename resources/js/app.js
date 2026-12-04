@@ -38,3 +38,4 @@ document.querySelectorAll('[data-profile-dialog]').forEach(dialog => {
 import './profile-settings';
 import './document-list';
 import './routing-actions';
+import './document-create';
