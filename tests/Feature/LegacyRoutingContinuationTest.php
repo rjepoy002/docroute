@@ -140,7 +140,7 @@ class LegacyRoutingContinuationTest extends TestCase
         $this->assertDatabaseCount('document_routes', 0);
         $this->assertSame(0, $overview->forUser($employee)['pending']);
         $this->assertSame(1, $overview->forUser($employee)['incoming']);
-        $this->get("/documents/{$document->id}")->assertOk()->assertSeeInOrder(['Legacy', 'DocRoute v2', $employee->name]);
+        $this->get("/documents/{$document->id}")->assertOk()->assertSeeInOrder(['Pending', 'Received by', $employee->name]);
         $this->put("/documents/{$document->id}/historical/forward", [
             'version' => 2, 'association_id' => $association, 'title' => 'Updated title',
             'recipient_id' => $recipient->id, 'department_id' => $this->department->id,
@@ -236,15 +236,50 @@ class LegacyRoutingContinuationTest extends TestCase
         $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
         $xpath = new \DOMXPath($html);
         $this->assertSame(1, $xpath->query("//nav[@aria-label='Breadcrumb']//a[@data-document-list-return and @href='/documents/historical?search=Sample']")->length);
-        $events = "//*[@id='tracking-history']/ol/li";
+        $events = "//*[@id='tracking-history']//*[@data-tracking-event]";
         $this->assertSame(0, $xpath->query("$events//span[contains(@class,'ring-inset')]")->length);
         $this->assertSame(['Pending', 'Received', 'Pending', 'Received', 'Pending'], array_map(
             fn ($node) => trim($node->textContent),
-            iterator_to_array($xpath->query("$events/p[1]"))
+            iterator_to_array($xpath->query("$events/div[1]/p"))
         ));
-        $this->assertSame(3, $xpath->query("$events/div[dl]/svg[@aria-hidden='true']")->length);
-        $response->assertSeeInOrder(['#101', '#102', '#103', '#104', '#105'])
-            ->assertSee('Historic 1 (#1)')->assertSee('Historic 2 (#2)');
+        $this->assertSame(3, $xpath->query("$events//*[@data-tracking-transfer and @aria-hidden='true']")->length);
+        $response->assertSee('Historic 1')->assertSee('Historic 2');
+        $this->assertSame(0, $xpath->query("$events//*[self::button or self::details or @popover or contains(text(),'#101') or contains(text(),'Legacy')]")->length);
+        $this->assertDatabaseHas('legacy_document_logs', ['id' => 101, 'sender' => 1, 'receiver' => 2]);
+        $this->assertSame(1, $xpath->query("//*[@id='tracking-history']//*[@data-tracking-date]")->length);
+    }
+
+    public function test_tracking_groups_manila_dates_and_keeps_incomplete_events_without_inventing_time(): void
+    {
+        $document = $this->archive(1, [['Pending', 1, 2], ['Received', 1, 2], ['Pending', 2, 3]]);
+        $empty = $this->archive(2, []);
+        DB::table('legacy_document_logs')->where('id', 101)->update(['date' => '2024-01-01 23:59:56', 'remarks' => "Line 1\n<Original case>"]);
+        DB::table('legacy_document_logs')->where('id', 102)->update(['date' => '2024-01-01 23:59:56']);
+        DB::table('legacy_document_logs')->where('id', 103)->update(['date' => '2024-01-02 00:01:00']);
+        DB::table('legacy_document_logs')->insert([
+            'id' => 104, 'id_track' => 'legacy-1', 'sender' => 99, 'receiver' => 99,
+            'status' => 'Historical note', 'date' => '0000-00-00 00:00:00', 'legacy_document_id' => 1, 'match_status' => 'matched',
+        ]);
+        $employee = $this->employee();
+        $this->link($employee, 1);
+        $response = $this->actingAs($employee)->get(route('documents.show', $document))->assertOk()
+            ->assertSeeInOrder(['01 January 2024', '11:59 PM', 'Received by', '02 January 2024', '12:01 AM', 'Date unavailable', 'Historical note'])
+            ->assertSee('Historic 2')->assertSee("Line 1\n<Original case>")->assertDontSee('<Original case>', false);
+        $html = new \DOMDocument;
+        $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($html);
+        $this->assertSame(4, $xpath->query('//*[@data-tracking-event]')->length);
+        $this->assertSame(3, $xpath->query('//*[@data-tracking-date]')->length);
+        $this->assertSame(1, $xpath->query('//*[@data-tracking-remarks]')->length);
+        $this->assertSame(0, $xpath->query('(//*[@data-tracking-event])[last()]/div[1]/time')->length);
+        $remark = $xpath->query('(//*[@data-tracking-event])[1]/p[@data-tracking-remarks]')->item(0);
+        $this->assertSame("Line 1\n<Original case>", $remark->textContent);
+        $this->assertStringContainsString('italic', $remark->getAttribute('class'));
+        $this->assertStringNotContainsString('bg-', $remark->getAttribute('class'));
+        $this->assertStringContainsString('Historic 2', $xpath->evaluate('string((//*[@data-tracking-remarks])[1]/preceding-sibling::p[1])'));
+        $this->assertDatabaseHas('legacy_document_logs', ['id' => 101, 'remarks' => "Line 1\n<Original case>"]);
+        $this->get(route('documents.show', $empty))->assertOk()->assertSee('No tracking history available.')
+            ->assertDontSee('data-tracking-event', false);
     }
 
     private function employee(): User

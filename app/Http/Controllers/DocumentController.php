@@ -10,7 +10,6 @@ use App\Models\User;
 use App\Services\DocumentWorkflow;
 use App\Services\LegacyMigrationReview;
 use App\Services\LegacyRecordLinks;
-use App\Services\LegacyRoutingEvidence;
 use App\Support\DocumentDescriptionLinks;
 use App\Support\DocumentOverview;
 use Illuminate\Database\Query\Builder;
@@ -147,8 +146,8 @@ class DocumentController extends Controller
         if ($document->legacy_document_id !== null) {
             $archive = DB::table('legacy_documents as d')->join('legacy_users as u', 'u.id', '=', 'd.author')
                 ->where('d.id', $document->legacy_document_id)->first(['d.status', 'u.department']);
-            $timeline = $legacy->history($document)->get()->map(fn ($log) => ['date' => LegacyRoutingEvidence::utc($log->date), 'log' => $log])
-                ->concat($timeline)->sortBy(fn ($entry) => $entry['date']->timestamp);
+            $timeline = $legacy->history($document)->get()->map(fn ($log) => ['date' => $this->legacyTimelineDate($log->date), 'log' => $log])
+                ->concat($timeline)->sortBy(fn ($entry) => $entry['date']?->timestamp ?? PHP_INT_MAX);
         }
 
         $association = $document->current_route_id === null && $document->routingProjection?->holder_id
@@ -164,6 +163,20 @@ class DocumentController extends Controller
 
         return view('documents.show', compact('document', 'timeline', 'archive', 'association', 'returnTo', 'documentOrigin', 'originLabel', 'returnContext', 'links')
             + (Gate::allows('forward', $document) || ($association && in_array($document->effectiveStatus(), ['received', 'returned'], true)) ? $this->destinations() : []));
+    }
+
+    private function legacyTimelineDate(?string $date): ?Carbon
+    {
+        if ($date === null || ! preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/D', $date)) {
+            return null;
+        }
+
+        $local = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $date, new \DateTimeZone('Asia/Taipei'));
+        if (! $local || $local->format('Y-m-d H:i:s') !== $date || str_starts_with($date, '0000-')) {
+            return null;
+        }
+
+        return Carbon::instance($local)->utc();
     }
 
     public function continueHistorical(Request $request, Document $document, string $action, DocumentWorkflow $workflow): RedirectResponse

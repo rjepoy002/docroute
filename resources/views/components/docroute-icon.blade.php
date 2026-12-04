@@ -12,6 +12,11 @@
         @case('chevron-right') <path d="m9 6 6 6-6 6"/> @break
         @case('arrow-left') <path d="M19 12H5m0 0 6-6m-6 6 6 6"/> @break
         @case('arrow-right') <path d="M5 12h14m0 0-6-6m6 6-6 6"/> @break
+        @case('arrow-right-circle') <circle cx="12" cy="12" r="9"/><path d="M8 12h8m0 0-3-3m3 3-3 3"/> @break
+        @case('close-circle') <circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/> @break
+        @case('double-check') <path d="m3 12 4 4 8-8m-3 8 9-9"/> @break
+        @case('file-plus') <path d="M14 2H5v20h14V7zM14 2v5h5M9 14h6m-3-3v6"/> @break
+        @case('circle') <circle cx="12" cy="12" r="8"/> @break
         @case('close') <path d="m6 6 12 12M6 18 18 6"/> @break
         @case('logout') <path d="M9 4H4v16h5m6-12 4 4-4 4M8 12h12"/> @break
         @case('incoming') <path d="M12 3v12m-4-4 4 4 4-4M4 14v6h16v-6"/> @break

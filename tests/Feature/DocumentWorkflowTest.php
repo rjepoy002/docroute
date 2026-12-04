@@ -409,9 +409,10 @@ class DocumentWorkflowTest extends TestCase
         $this->assertSame(0, $xpath->query("//footer[@aria-label='Document actions']//$badge")->length);
         $this->assertSame(['Created', 'Sent', 'Seen'], array_map(
             fn ($node) => trim($node->textContent),
-            iterator_to_array($xpath->query("//*[@id='tracking-history']/ol/li/p[1]"))
+            iterator_to_array($xpath->query("//*[@id='tracking-history']//*[@data-tracking-event]/div[1]/p"))
         ));
-        $this->assertSame(1, $xpath->query("//*[@id='tracking-history']/ol/li/div[dl]/svg[@aria-hidden='true']")->length);
+        $this->assertSame(1, $xpath->query("//*[@id='tracking-history']//*[@data-tracking-transfer and @aria-hidden='true']")->length);
+        $this->assertSame(0, $xpath->query("//*[@id='tracking-history']//*[self::button or self::details or @popover]")->length);
         $this->assertSame(1, $xpath->query("//nav[@aria-label='Breadcrumb']//a[@data-document-list-return and @href='$origin']")->length);
         $this->assertSame(0, $xpath->query("//footer[@aria-label='Document actions']//a")->length);
         $this->assertSame(2, $xpath->query('//footer//button[@data-routing-open]')->length);
@@ -547,7 +548,14 @@ class DocumentWorkflowTest extends TestCase
         $this->assertSame(['created', 'sent', 'received'], $events->pluck('event_type')->all());
         $this->assertSame($originalName, $events[0]->context['actor']);
         $this->assertSame('Origin', $events[0]->context['from_department']);
-        $this->actingAs($this->sender)->get(route('documents.show', $document))->assertOk()->assertSeeInOrder(['Created</p>', 'Sent</p>', 'Received</p>'], false);
+        $response = $this->actingAs($this->sender)->get(route('documents.show', $document))->assertOk();
+        $html = new \DOMDocument;
+        $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($html);
+        $this->assertSame(['Created', 'Sent', 'Received'], array_map(
+            fn ($node) => trim($node->textContent),
+            iterator_to_array($xpath->query('//*[@data-tracking-title]'))
+        ));
     }
 
     public function test_events_cannot_be_changed_through_model_operations(): void
