@@ -6,11 +6,7 @@
     $projection = $route ? null : $document->routingProjection;
     $legacy = $document->legacy_document_id !== null;
     $status = $document->effectiveStatus();
-    $projectedActions = $association && $projection ? match ($projection->state) {
-        'pending' => ['receive', 'decline'],
-        'received', 'returned' => ['forward', 'close'],
-        default => [],
-    } : [];
+    $projectedActions = $association && $projection ? $projection->routingActions() : [];
     $actions = array_filter(['decline', 'close', 'receive', 'forward'], fn ($action) =>
         $route ? auth()->user()->can($action, $document) : in_array($action, $projectedActions, true)
     );

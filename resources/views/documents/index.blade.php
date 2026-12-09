@@ -19,9 +19,6 @@
             <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><x-docroute-icon :name="$folder === 'historical' ? 'archive' : $category" /></span>
             <div><h1 class="text-2xl font-bold tracking-tight text-slate-950">{{ $heading }}</h1><p class="mt-1 text-sm text-slate-600">{{ $folder === 'all' && auth()->user()->isAdmin() ? 'Monitor documents across the organization.' : 'Documents within your authorized workspace.' }}</p></div>
         </div>
-        @can('create', \App\Models\Document::class)
-            <a href="{{ route('documents.create') }}" class="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800"><span aria-hidden="true">+</span> Create document</a>
-        @endcan
     </header>
 
     <form method="GET" action="{{ $listUrl }}" data-list-form class="mb-4 flex flex-wrap items-center gap-2">
@@ -44,6 +41,9 @@
                 @foreach(['activity' => 'Latest activity', 'newest' => 'Newest first', 'oldest' => 'Oldest first', 'title_asc' => 'Title A–Z', 'title_desc' => 'Title Z–A', 'priority_highest' => 'Highest priority first', 'priority_lowest' => 'Lowest priority first'] as $value => $label)
                     <option value="{{ $value }}" @selected($sort === $value)>{{ $label }}</option>
                 @endforeach
+                @if($folder === 'incoming')
+                    <option value="unseen_first" @selected($sort === 'unseen_first')>Unseen first</option>
+                @endif
             </select>
         </label>
         <a data-list-navigation data-list-refresh href="{{ request()->fullUrl() }}" title="Refresh document list" aria-label="Refresh document list" class="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-blue-50"><x-docroute-icon name="refresh" class="h-4 w-4" /></a>
@@ -51,6 +51,10 @@
     @error('search')<p class="mb-3 text-sm text-red-700" role="alert">{{ $message }}</p>@enderror
 
     @include('documents.list-filters')
+
+    @if($folder === 'incoming')
+        @include('documents.bulk-actions')
+    @endif
 
     <p data-list-loading role="status" hidden class="mb-3 text-sm font-medium text-blue-800">Updating document list…</p>
     <div data-list-results>

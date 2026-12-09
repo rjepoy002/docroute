@@ -37,6 +37,15 @@ class LegacyRoutingProjection extends Model
         return trim($this->holder_first.' '.$this->holder_last);
     }
 
+    public function routingActions(): array
+    {
+        return match ($this->state) {
+            'pending' => ['receive', 'decline'],
+            'received', 'returned' => ['forward', 'close'],
+            default => [],
+        };
+    }
+
     protected function casts(): array
     {
         return [

@@ -353,7 +353,7 @@ class DocumentWorkflowTest extends TestCase
         $document = $this->send();
         $this->actingAs($this->recipient)->get(route('documents.incoming'))->assertOk()->assertSee($document->tracking_number);
         $this->get(route('documents.pending'))->assertSee($document->tracking_number);
-        $this->get(route('documents.unseen'))->assertSee($document->tracking_number);
+        $this->get(route('documents.unseen'))->assertRedirect(route('documents.incoming'));
         $this->get(route('documents.outgoing'))->assertDontSee($document->tracking_number);
         $this->actingAs($this->sender)->get(route('documents.outgoing'))->assertSee($document->tracking_number);
         $this->get(route('documents.incoming'))->assertDontSee($document->tracking_number);
@@ -394,14 +394,16 @@ class DocumentWorkflowTest extends TestCase
         $this->assertNotNull($document->currentRoute->fresh()->seen_at);
         $this->get(route('documents.show', ['document' => $document, 'return_to' => '//outside.example/documents']))
             ->assertOk()->assertDontSee('outside.example');
-        $this->get(route('documents.incoming'))->assertOk()->assertDontSee('Unseen </span>', false);
+        $this->assertSame('pending', $document->currentRoute->fresh()->status);
+        $this->get(route('documents.incoming'))->assertOk()->assertDontSee('Unseen </span>', false)
+            ->assertDontSee('data-incoming-unseen', false)->assertSee('font-normal text-slate-950', false);
     }
 
     public function test_document_lists_use_the_sidebar_for_categories_counts_and_active_navigation(): void
     {
         $this->send();
         $this->actingAs($this->recipient);
-        $counts = ['incoming' => 1, 'outgoing' => 0, 'pending' => 1, 'unseen' => 1, 'index' => 1, 'historical' => 0];
+        $counts = ['incoming' => 1, 'outgoing' => 0, 'pending' => 1, 'index' => 1, 'historical' => 0];
         foreach (array_keys($counts) as $category) {
             $response = $this->get(route('documents.'.$category))->assertOk();
             $html = new \DOMDocument;
@@ -409,14 +411,60 @@ class DocumentWorkflowTest extends TestCase
             $xpath = new \DOMXPath($html);
             $this->assertSame(0, $xpath->query('//*[@data-document-list]/nav')->length);
             $this->assertSame(1, $xpath->query('//*[@data-document-list]/header/following-sibling::*[1][self::form[@data-list-form]]')->length);
+            $unseenUrl = route('documents.unseen');
+            $this->assertSame(0, $xpath->query("//aside//a[@href='$unseenUrl']")->length);
             foreach ($counts as $key => $count) {
                 $url = route('documents.'.$key);
                 $link = $xpath->query("//aside[@id='application-sidebar']//a[@href='$url']");
                 $this->assertSame(1, $link->length);
-                $this->assertSame((string) $count, $xpath->evaluate('normalize-space(./span[last()])', $link->item(0)));
+                $label = $key === 'incoming' ? 'Unseen documents: '.$count : (string) $count;
+                $this->assertSame($label, $xpath->evaluate('normalize-space(./span[last()])', $link->item(0)));
+                if ($key === 'incoming') {
+                    $this->assertStringContainsString('font-semibold', $xpath->evaluate('string(./span[contains(@class,"flex-1")]/@class)', $link->item(0)));
+                }
                 $this->assertSame($key === $category ? 'page' : '', $link->item(0)->getAttribute('aria-current'));
             }
         }
+    }
+
+    public function test_unseen_first_orders_all_incoming_pages_without_changing_the_default_or_visibility(): void
+    {
+        $this->freezeTime();
+        $workflow = app(DocumentWorkflow::class);
+        $urgent = $workflow->create($this->sender, $this->payload(['priority' => 'Urgent']));
+        $workflow->view($this->recipient, $urgent);
+        $high = $workflow->create($this->sender, $this->payload(['priority' => 'High']));
+        $normal = [];
+        foreach (range(1, 10) as $number) {
+            $normal[] = $workflow->create($this->sender, $this->payload(['title' => "Memo $number"]))->id;
+        }
+        DB::table('documents')->where('id', $normal[0])->update(['updated_at' => now()->addMinute()]);
+        $other = $workflow->create($this->sender, $this->payload([
+            'recipient_id' => $this->next->id, 'department_id' => $this->origin->id, 'priority' => 'Urgent',
+        ]));
+
+        $this->actingAs($this->recipient)->get(route('documents.incoming'))->assertOk()
+            ->assertSee('value="priority_highest" selected', false)->assertSee('font-bold text-slate-950', false)
+            ->assertSee('Unseen </span>', false)->assertDontSee($other->tracking_number)
+            ->assertViewHas('documents', fn ($page) => $page->first()->id === $urgent->id);
+
+        $expected = [$high->id, $normal[0], ...array_reverse(array_slice($normal, 1)), $urgent->id];
+        $params = ['search' => 'memo', 'status' => 'pending', 'sort' => 'unseen_first', 'per_page' => 10];
+        foreach ([1, 2] as $pageNumber) {
+            $this->get(route('documents.incoming', $params + ['page' => $pageNumber]))->assertOk()
+                ->assertSee('value="unseen_first" selected', false)->assertDontSee('name="visibility"', false)
+                ->assertViewHas('documentCounts', fn ($counts) => $counts['unseen'] === 11)
+                ->assertViewHas('documents', fn ($page) => $page->total() === 12
+                    && $page->pluck('id')->all() === array_slice($expected, ($pageNumber - 1) * 10, 10));
+        }
+        $this->assertNull($high->currentRoute->fresh()->seen_at);
+        $this->get(route('documents.incoming', ['search' => 'unmatched']))->assertOk()
+            ->assertSee('No matching documents')->assertViewHas('documentCounts', fn ($counts) => $counts['unseen'] === 11);
+        $origin = route('documents.incoming', $params, false);
+        $this->get(route('documents.show', ['document' => $high, 'return_to' => $origin]))->assertOk()->assertSee($origin);
+        $this->assertSame('pending', $high->currentRoute->fresh()->status);
+        $this->get($origin)->assertOk()->assertViewHas('documentCounts', fn ($counts) => $counts['unseen'] === 10);
+        $this->getJson(route('documents.outgoing', ['sort' => 'unseen_first']))->assertUnprocessable()->assertJsonValidationErrors('sort');
     }
 
     public function test_native_tracking_keeps_current_status_in_header_and_one_title_per_event(): void
@@ -459,9 +507,10 @@ class DocumentWorkflowTest extends TestCase
             $xpath = new \DOMXPath($html);
             $current = $xpath->query("//aside[@id='application-sidebar']//a[@aria-current='location']");
             $this->assertSame(1, $current->length);
-            $this->assertSame(route('documents.'.$category), $current->item(0)->getAttribute('href'));
+            $target = $category === 'unseen' ? 'incoming' : $category;
+            $this->assertSame(route('documents.'.$target), $current->item(0)->getAttribute('href'));
             $breadcrumb = $xpath->query("//nav[@aria-label='Breadcrumb']//a[@data-document-list-return]");
-            $this->assertSame($origin, $breadcrumb->item(0)->getAttribute('href'));
+            $this->assertSame(route('documents.'.$target, $parameters, false), $breadcrumb->item(0)->getAttribute('href'));
             $this->assertSame($document->tracking_number, $xpath->evaluate("string(//nav[@aria-label='Breadcrumb']//li[@aria-current='page'])"));
             $this->assertSame(0, $xpath->query("//footer[@aria-label='Document actions']")->length);
         }
@@ -563,7 +612,7 @@ class DocumentWorkflowTest extends TestCase
             $this->assertSame($priority, $saved->priority);
             $badge = 'data-document-priority="'.$priority.'"';
             foreach (['outgoing' => $this->sender, 'incoming' => $this->recipient, 'pending' => $this->recipient,
-                'unseen' => $this->recipient, 'index' => $this->recipient] as $folder => $viewer) {
+                'index' => $this->recipient] as $folder => $viewer) {
                 $list = $this->actingAs($viewer)->get(route('documents.'.$folder, ['priority' => $priority]))
                     ->assertOk()->assertViewHas('documents', fn ($page) => $page->pluck('id')->all() === [$saved->id])
                     ->assertSee('Filter (1)')->assertSee('data-document-row', false)->assertSee($badge, false);
@@ -624,12 +673,12 @@ class DocumentWorkflowTest extends TestCase
             $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
             $xpath = new \DOMXPath($html);
             $headers = $xpath->query('//*[@data-list-results]//thead/tr/th');
-            $this->assertSame('No.', trim($headers->item(0)->textContent));
-            $this->assertSame('Document', trim($headers->item(1)->textContent));
-            $this->assertSame(7, $headers->length);
+            $this->assertSame('No.', trim($headers->item(1)->textContent));
+            $this->assertSame('Document', trim($headers->item(2)->textContent));
+            $this->assertSame(8, $headers->length);
             $this->assertSame($numbers, array_map(
                 fn ($cell) => (int) trim($cell->textContent),
-                iterator_to_array($xpath->query('//tr[@data-document-row]/td[1]'))
+                iterator_to_array($xpath->query('//tr[@data-document-row]/td[2]'))
             ));
         }
 

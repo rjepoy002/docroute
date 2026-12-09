@@ -198,12 +198,7 @@ class DocumentWorkflow
             if ((int) $association->id !== (int) $data['association_id']) {
                 throw ValidationException::withMessages(['association_id' => 'Your historical account has changed. Reload the document before acting.']);
             }
-            $allowed = match ($projection->state) {
-                'pending' => ['receive', 'decline'],
-                'received', 'returned' => ['forward', 'close'],
-                default => [],
-            };
-            abort_unless(in_array($action, $allowed, true), 403);
+            abort_unless(in_array($action, $projection->routingActions(), true), 403);
 
             $route = null;
             $history = ['before' => $projection->state, 'holder' => $projection->holder_id];

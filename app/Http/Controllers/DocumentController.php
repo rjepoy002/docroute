@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\Documents\BulkDocumentActionRequest;
 use App\Http\Requests\Documents\DocumentActionRequest;
 use App\Http\Requests\Documents\SendDocumentRequest;
 use App\Models\Department;
 use App\Models\Document;
 use App\Models\User;
+use App\Services\BulkDocumentRouting;
 use App\Services\DocumentWorkflow;
 use App\Services\LegacyMigrationReview;
 use App\Services\LegacyRecordLinks;
@@ -30,7 +32,6 @@ class DocumentController extends Controller
         'incoming' => 'Incoming',
         'outgoing' => 'Outgoing',
         'pending' => 'Pending',
-        'unseen' => 'Unseen',
         'index' => 'All Documents',
         'historical' => 'Historical Records',
     ];
@@ -45,16 +46,20 @@ class DocumentController extends Controller
         'priority_lowest' => ['priority', 'asc'],
     ];
 
-    public function index(Request $request, string $folder = 'all'): View
+    private const UNSEEN_SORT = 'unseen_first';
+
+    public function index(Request $request, BulkDocumentRouting $bulk, string $folder = 'all'): View|RedirectResponse
     {
         Gate::authorize('viewAny', Document::class);
-        $filters = $request->validate($this->listRules($request->query()));
+        $incoming = $folder === 'incoming';
+        $user = $request->user();
+        $filters = $request->validate($this->listRules($request->query(), $incoming));
         $query = Document::query()->with(['creator.department', 'currentRoute.sender', 'currentRoute.recipient', 'currentRoute.fromDepartment', 'currentRoute.toDepartment',
             'routingProjection' => fn ($projection) => $projection->withHolder()]);
-        if (in_array($folder, ['incoming', 'outgoing', 'pending', 'unseen'], true)) {
-            $query->queue($request->user(), $folder);
+        if (in_array($folder, ['incoming', 'outgoing', 'pending'], true)) {
+            $query->queue($user, $folder);
         } else {
-            $query->visibleTo($request->user())->when($folder === 'historical', fn ($archive) => $archive->whereNotNull('legacy_document_id'));
+            $query->visibleTo($user)->when($folder === 'historical', fn ($archive) => $archive->whereNotNull('legacy_document_id'));
         }
         if (! empty($filters['search'])) {
             $term = '%'.$filters['search'].'%';
@@ -86,40 +91,67 @@ class DocumentController extends Controller
 
         $sort = $filters['sort'] ?? 'priority_highest';
         $pageSize = (int) ($filters['per_page'] ?? 25);
-        [$column, $direction] = self::SORTS[$sort];
+        if ($sort === self::UNSEEN_SORT) {
+            $unseen = Document::queue($user, 'unseen')->select('documents.id')->toBase();
+            $query->orderByRaw("CASE WHEN documents.id IN ({$unseen->toSql()}) THEN 0 ELSE 1 END", $unseen->getBindings());
+        }
+        [$column, $direction] = self::SORTS[$sort === self::UNSEEN_SORT ? 'priority_highest' : $sort];
         if ($column === 'priority') {
             $query->orderByPriority($direction === 'desc');
         } else {
             $query->orderBy($column, $direction)->orderBy('id', $direction);
         }
 
+        $bulkResult = $incoming ? $request->session()->get('document_bulk_result') : null;
         $documents = $query->paginate($pageSize)->appends($filters);
         if ($documents->currentPage() > $documents->lastPage()) {
+            if ($bulkResult) {
+                $request->session()->keep('document_bulk_result');
+
+                return to_route('documents.incoming', $filters + ['page' => $documents->lastPage()]);
+            }
             $documents = $query->paginate($pageSize, ['*'], 'page', $documents->lastPage())->appends($filters);
         }
-        $user = $request->user();
         $documentCounts = app(DocumentOverview::class)->forUser($user);
-        $unseenIds = $folder === 'unseen' ? $documents->pluck('id')->all() : [];
-        if ($folder !== 'unseen' && $documentCounts['unseen'] > 0 && $documents->isNotEmpty()) {
+        $unseenIds = [];
+        if ($documentCounts['unseen'] > 0 && $documents->isNotEmpty()) {
             $unseenIds = Document::queue($user, 'unseen')->whereKey($documents->pluck('id'))->pluck('id')->all();
         }
+
+        $bulkIssues = empty($bulkResult['issues']) ? collect() : Document::visibleTo($user)
+            ->whereKey(array_keys($bulkResult['issues']))->pluck('tracking_number', 'id');
 
         return view('documents.index', [
             'documents' => $documents, 'filters' => $filters, 'sort' => $sort, 'pageSize' => $pageSize,
             'documentCounts' => $documentCounts, 'unseenIds' => array_fill_keys($unseenIds, true),
             'departments' => Department::orderBy('name')->get(['id', 'code', 'name']), 'folder' => $folder,
+            'bulkSelections' => $incoming ? $bulk->selections($user, $documents) : [],
+            'bulkResult' => $bulkResult, 'bulkIssues' => $bulkIssues,
         ]);
     }
 
-    private function listRules(array $input): array
+    public function redirectUnseen(Request $request): RedirectResponse
     {
+        Gate::authorize('viewAny', Document::class);
+        $validator = Validator::make($request->query(), $this->listRules($request->query(), incoming: true) + ['page' => ['nullable', 'integer', 'min:1']]);
+
+        return to_route('documents.incoming', $validator->fails() ? [] : $validator->validated());
+    }
+
+    private function listRules(array $input, bool $incoming): array
+    {
+        $sorts = array_keys(self::SORTS);
+        if ($incoming) {
+            $sorts[] = self::UNSEEN_SORT;
+        }
+
         return [
             'search' => ['nullable', 'string', 'max:100'], 'status' => ['nullable', 'in:pending,received,returned,closed,review'],
             'priority' => ['nullable', Rule::enum(DocumentPriority::class)],
             'department_id' => ['nullable', 'integer', 'exists:departments,id'],
             'from' => ['nullable', 'date_format:Y-m-d'],
             'to' => array_merge(['nullable', 'date_format:Y-m-d'], filled($input['from'] ?? null) ? ['after_or_equal:from'] : []),
-            'sort' => ['nullable', Rule::in(array_keys(self::SORTS))],
+            'sort' => ['nullable', Rule::in($sorts)],
             'per_page' => ['nullable', 'integer', Rule::in([10, 25, 50, 100])],
         ];
     }
@@ -169,7 +201,7 @@ class DocumentController extends Controller
             : null;
 
         $return = $this->listReturn($request);
-        $returnTo = $return['url'] ?? route('documents.index');
+        $returnTo = $return['context'] ?? route('documents.index');
         $documentOrigin = $return['category'] ?? 'index';
         $originLabel = self::LIST_ROUTES[$documentOrigin];
         $returnContext = $return ? ['return_to' => $returnTo] : [];
@@ -199,7 +231,7 @@ class DocumentController extends Controller
             'version' => ['required', 'integer', 'min:1'],
             'association_id' => ['required', 'integer', 'min:1'],
             'remarks' => [$action === 'close' ? 'required' : 'nullable', 'string', 'max:5000'],
-            'reason' => [$action === 'decline' ? 'required' : 'prohibited', 'string', 'max:5000'],
+            'reason' => DocumentActionRequest::reasonRules($action === 'decline', 'prohibited'),
             'title' => [$action === 'forward' ? 'nullable' : 'prohibited', 'string', 'max:255'],
             'recipient_id' => [$action === 'forward' ? 'required' : 'prohibited', 'integer', 'min:1'],
             'department_id' => [$action === 'forward' ? 'required' : 'prohibited', 'integer', 'min:1'],
@@ -222,6 +254,18 @@ class DocumentController extends Controller
     public function receive(DocumentActionRequest $request, Document $document, DocumentWorkflow $workflow): RedirectResponse
     {
         return $this->act($request, $document, $workflow, 'receive');
+    }
+
+    public function bulkAction(BulkDocumentActionRequest $request, BulkDocumentRouting $bulk): JsonResponse|RedirectResponse
+    {
+        $data = $request->validated();
+        $action = $request->routeIs('documents.bulk-receive') ? 'receive' : 'decline';
+        $result = $bulk->process($request->user(), $action, $data['documents'], $data['reason'] ?? null);
+        $return = $this->listReturn($request);
+        $url = ($return['category'] ?? null) === 'incoming' ? $return['url'] : route('documents.incoming');
+        $request->session()->flash('document_bulk_result', $result);
+
+        return $request->expectsJson() ? response()->json(['redirect' => $url]) : redirect()->to($url);
     }
 
     public function decline(DocumentActionRequest $request, Document $document, DocumentWorkflow $workflow): RedirectResponse
@@ -263,19 +307,25 @@ class DocumentController extends Controller
         if ($parts === false || isset($parts['fragment'])) {
             return null;
         }
-        foreach (array_keys(self::LIST_ROUTES) as $name) {
+        foreach ([...array_keys(self::LIST_ROUTES), 'unseen'] as $name) {
             if (($parts['path'] ?? null) !== parse_url(route('documents.'.$name), PHP_URL_PATH)) {
                 continue;
             }
+            $name = $name === 'unseen' ? 'incoming' : $name;
             parse_str($parts['query'] ?? '', $input);
-            $rules = $this->listRules($input) + ['page' => ['nullable', 'integer', 'min:1']];
+            $rules = $this->listRules($input, $name === 'incoming') + ['page' => ['nullable', 'integer', 'min:1']];
             $validator = Validator::make($input, $rules);
             if (array_diff_key($input, $rules) || $validator->fails()) {
                 return null;
             }
 
+            $destination = route('documents.'.$name, $validator->validated());
+            $path = parse_url($destination, PHP_URL_PATH);
+            $query = parse_url($destination, PHP_URL_QUERY);
+
             return [
-                'url' => route('documents.'.$name, $validator->validated(), false),
+                'url' => $destination,
+                'context' => $path.($query === null ? '' : '?'.$query),
                 'category' => $name,
             ];
         }
@@ -287,7 +337,7 @@ class DocumentController extends Controller
     {
         $return = $this->listReturn($request);
 
-        return to_route('documents.show', ['document' => $document] + ($return ? ['return_to' => $return['url']] : []));
+        return to_route('documents.show', ['document' => $document] + ($return ? ['return_to' => $return['context']] : []));
     }
 
     private function destinations(bool $includeProfileNames = false): array

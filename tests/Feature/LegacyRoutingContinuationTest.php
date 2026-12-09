@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Department;
 use App\Models\Document;
 use App\Models\User;
+use App\Services\DocumentWorkflow;
 use App\Services\LegacyRecordLinks;
 use App\Support\DocumentOverview;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -216,6 +217,79 @@ class LegacyRoutingContinuationTest extends TestCase
         $this->put(route('documents.historical.action', $parameters), [
             'association_id' => $association, 'version' => 1, 'reason' => 'Return verified',
         ])->assertRedirect($origin);
+    }
+
+    public function test_bulk_routes_handle_mixed_native_and_projected_assignments_and_skip_unsupported_legacy_states(): void
+    {
+        $employee = $this->employee();
+        $sender = $this->employee();
+        $native = app(DocumentWorkflow::class)->create($sender, [
+            'title' => 'Native bulk memo', 'recipient_id' => $employee->id, 'department_id' => $this->department->id,
+        ]);
+        $receive = $this->archive($native->id, [['Pending', 1, 2]]);
+        $decline = $this->archive($native->id + 1, [['Pending', 1, 2]]);
+        $unsupported = $this->archive($native->id + 2, [['Pending', 1, 2], ['Received', 1, 2]]);
+        $this->publish();
+        $association = $this->link($employee, 2);
+        $snapshot = DB::table('legacy_document_logs')->orderBy('id')->get()->toArray();
+        $archive = DB::table('legacy_documents')->orderBy('id')->get()->toArray();
+        $nativeToken = "native:{$native->id}:route:{$native->current_route_id}";
+        $legacyToken = "legacy:{$receive->legacy_document_id}:projection:1:$association";
+        $unsupportedToken = "legacy:{$unsupported->legacy_document_id}:projection:1:$association";
+
+        $this->actingAs($employee)->get(route('documents.incoming'))->assertOk()
+            ->assertSee($nativeToken)->assertSee($legacyToken)
+            ->assertSee($unsupported->tracking_number)->assertDontSee($unsupportedToken);
+        $this->postJson(route('documents.bulk-receive'), [
+            'documents' => [$nativeToken, $legacyToken, $unsupportedToken],
+        ])->assertOk()->assertSessionHas('document_bulk_result', fn ($result) => $result['processed'] === 2 && $result['skipped'] === 1);
+        $this->assertSame('received', $native->fresh()->currentRoute->status);
+        $this->assertSame('received', $receive->routingProjection()->firstOrFail()->state);
+        $this->assertNull($receive->fresh()->current_route_id);
+        $this->assertNull($receive->routingProjection()->firstOrFail()->seen_at);
+        $this->assertSame(1, $receive->events()->where('event_type', 'received')->count());
+        $this->assertSame(0, $unsupported->events()->count());
+        $this->postJson(route('documents.bulk-receive'), ['documents' => [$nativeToken, $legacyToken]])
+            ->assertOk()->assertSessionHas('document_bulk_result.skipped', 2);
+        $this->assertSame(1, $receive->events()->where('event_type', 'received')->count());
+
+        $reason = 'Return this projected assignment';
+        $this->postJson(route('documents.bulk-decline'), [
+            'documents' => ["legacy:{$decline->legacy_document_id}:projection:1:$association"], 'reason' => $reason,
+        ])->assertOk()->assertSessionHas('document_bulk_result.processed', 1);
+        $this->assertSame('returned', $decline->routingProjection()->firstOrFail()->state);
+        $this->assertSame($reason, $decline->events()->where('event_type', 'declined')->sole()->remarks);
+        $this->assertEquals($snapshot, DB::table('legacy_document_logs')->orderBy('id')->get()->toArray());
+        $this->assertEquals($archive, DB::table('legacy_documents')->orderBy('id')->get()->toArray());
+    }
+
+    public function test_incoming_unseen_sort_and_count_follow_reliable_historical_delivery(): void
+    {
+        $delivered = $this->archive(1, [['Pending', 1, 2]]);
+        $unspecified = $this->archive(2, [['Pending', 1, 2]]);
+        $this->publish();
+        $employee = $this->employee();
+        $sender = $this->employee();
+        $this->link($employee, 2);
+        $delivered->routingProjection()->update(['delivered_at' => now()]);
+        $workflow = app(DocumentWorkflow::class);
+        $native = $workflow->create($sender, [
+            'title' => 'Native urgent memo', 'priority' => 'Urgent',
+            'recipient_id' => $employee->id, 'department_id' => $this->department->id,
+        ]);
+        $workflow->view($employee, $native);
+
+        $origin = '/documents/incoming?sort=unseen_first';
+        $this->actingAs($employee)->get($origin)->assertOk()
+            ->assertViewHas('documents', fn ($page) => $page->pluck('id')->all() === [$delivered->id, $native->id, $unspecified->id])
+            ->assertViewHas('unseenIds', [$delivered->id => true])
+            ->assertViewHas('documentCounts', fn ($counts) => $counts['unseen'] === 1);
+        $this->get(route('documents.show', ['document' => $delivered, 'return_to' => $origin]))
+            ->assertOk()->assertSee($origin)->assertDontSee('data-incoming-unseen', false);
+        $this->assertSame('pending', $delivered->routingProjection()->firstOrFail()->state);
+        $this->assertNotNull($delivered->routingProjection()->firstOrFail()->seen_at);
+        $this->assertNull($unspecified->routingProjection()->firstOrFail()->seen_at);
+        $this->get($origin)->assertOk()->assertViewHas('unseenIds', [])->assertDontSee('data-incoming-unseen', false);
     }
 
     public function test_legacy_tracking_preserves_repeated_status_events_and_original_references(): void

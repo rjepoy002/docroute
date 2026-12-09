@@ -140,7 +140,7 @@ class GoogleOAuthController extends Controller
             return to_route('profile.complete');
         }
 
-        return redirect()->intended(route('dashboard', absolute: false));
+        return redirect()->intended(route('dashboard'));
     }
 
     private function failure(string $message)

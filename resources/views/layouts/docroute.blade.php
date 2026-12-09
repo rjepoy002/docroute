@@ -30,16 +30,21 @@
                 @can('create', \App\Models\Document::class)
                     <a href="{{ route('documents.create') }}" @if(request()->routeIs('documents.create')) aria-current="page" @endif class="mb-2 flex items-center gap-3 rounded-lg px-3 py-3 text-sm {{ request()->routeIs('documents.create') ? 'bg-blue-600 text-white' : 'text-blue-300 hover:bg-white/10' }}"><x-docroute-icon />Create Document</a>
                 @endcan
-                @foreach(['incoming' => 'Incoming', 'outgoing' => 'Outgoing', 'pending' => 'Pending', 'unseen' => 'Unseen', 'index' => 'All Documents', 'historical' => 'Historical Records'] as $key => $label)
+                @foreach(['incoming' => 'Incoming', 'outgoing' => 'Outgoing', 'pending' => 'Pending', 'index' => 'All Documents', 'historical' => 'Historical Records'] as $key => $label)
                     @php
                         $currentList = request()->routeIs('documents.'.$key);
                         $originList = request()->routeIs('documents.show') && ($documentOrigin ?? null) === $key;
+                        $unseenIncoming = $key === 'incoming' ? $sidebarDocumentCounts['unseen'] : 0;
                     @endphp
                     <a href="{{ route('documents.'.$key) }}" @if($currentList || $originList) aria-current="{{ $currentList ? 'page' : 'location' }}" @endif
                         class="relative flex items-center gap-3 rounded-lg px-3 py-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-300 {{ $currentList || $originList ? 'bg-blue-500/15 font-semibold text-white' : 'text-slate-300 hover:bg-white/10' }}">
                         @if($currentList || $originList)<span aria-hidden="true" class="absolute bottom-2 left-0 top-2 w-0.5 rounded-full bg-blue-400"></span>@endif
-                        <x-docroute-icon :name="$key === 'historical' ? 'archive' : $key" /><span class="flex-1">{{ $label }}</span>
-                        <span class="shrink-0 rounded-md bg-white/10 px-2 py-0.5 text-xs tabular-nums text-slate-200">{{ number_format($sidebarDocumentCounts[$key]) }}</span>
+                        <x-docroute-icon :name="$key === 'historical' ? 'archive' : $key" /><span class="flex-1 {{ $unseenIncoming ? 'font-semibold' : '' }}">{{ $label }}</span>
+                        @if($unseenIncoming)
+                            <span data-incoming-unseen class="shrink-0 rounded-md bg-blue-700 px-2 py-0.5 text-xs font-semibold tabular-nums text-white"><span class="sr-only">Unseen documents: </span>{{ number_format($unseenIncoming) }}</span>
+                        @elseif($key !== 'incoming')
+                            <span class="shrink-0 rounded-md bg-white/10 px-2 py-0.5 text-xs tabular-nums text-slate-200">{{ number_format($sidebarDocumentCounts[$key]) }}</span>
+                        @endif
                     </a>
                 @endforeach
                 @if(auth()->user()->isAdmin())<p class="mt-2 px-3 text-xs text-slate-500">All Documents includes organization monitoring.</p>@endif

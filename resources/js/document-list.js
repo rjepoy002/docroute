@@ -61,6 +61,7 @@ if (list) {
             return;
         }
         navigating = true;
+        list.dispatchEvent(new Event('document-list:navigating'));
         results.setAttribute('aria-busy', 'true');
         results.classList.add('opacity-60');
         loading.hidden = false;

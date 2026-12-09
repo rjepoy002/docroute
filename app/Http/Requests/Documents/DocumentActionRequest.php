@@ -15,8 +15,13 @@ class DocumentActionRequest extends FormRequest
     {
         return [
             'route_id' => ['required', 'integer', 'min:1'],
-            'reason' => [$this->routeIs('documents.decline') ? 'required' : 'nullable', 'string', 'max:5000'],
+            'reason' => self::reasonRules($this->routeIs('documents.decline')),
             'remarks' => ['nullable', 'string', 'max:5000'],
         ];
+    }
+
+    public static function reasonRules(bool $required, string $otherwise = 'nullable'): array
+    {
+        return [$required ? 'required' : $otherwise, 'string', 'max:5000'];
     }
 }

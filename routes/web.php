@@ -27,11 +27,14 @@ Route::get('/dashboard', App\Http\Controllers\DashboardController::class)
 
 Route::middleware(['auth', 'verified', 'active', 'profile.complete', 'cache.headers:private;no_store'])->prefix('documents')->name('documents.')->group(function () {
     Route::get('/', [DocumentController::class, 'index'])->name('index');
-    foreach (['incoming', 'outgoing', 'pending', 'unseen', 'historical'] as $folder) {
+    foreach (['incoming', 'outgoing', 'pending', 'historical'] as $folder) {
         Route::get($folder, [DocumentController::class, 'index'])->defaults('folder', $folder)->name($folder);
     }
+    Route::get('unseen', [DocumentController::class, 'redirectUnseen'])->name('unseen');
     Route::get('create', [DocumentController::class, 'create'])->name('create');
     Route::post('/', [DocumentController::class, 'store'])->name('store');
+    Route::post('bulk-receive', [DocumentController::class, 'bulkAction'])->name('bulk-receive');
+    Route::post('bulk-decline', [DocumentController::class, 'bulkAction'])->name('bulk-decline');
     Route::get('{document}', [DocumentController::class, 'show'])->name('show');
     Route::get('{document}/attachments/{attachment}/preview', [DocumentAttachmentController::class, 'preview'])->whereUuid('attachment')->name('attachments.preview');
     Route::get('{document}/attachments/{attachment}/download', [DocumentAttachmentController::class, 'download'])->whereUuid('attachment')->name('attachments.download');
