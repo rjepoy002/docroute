@@ -64,6 +64,8 @@ Route::middleware('auth')->group(function () {
     Route::post('/profile/transition-email/verify', [LegacyTransitionController::class, 'verify'])
         ->middleware(['active', 'throttle:8,1'])->name('profile.transition-email.verify');
     Route::middleware(['active', 'profile.complete', 'cache.headers:private;no_store'])->group(function () {
+        Route::get('/profile/previous-records/link', [GoogleOnboardingController::class, 'picker'])->name('profile.legacy-picker');
+        Route::post('/profile/previous-records/link', [GoogleOnboardingController::class, 'claim'])->middleware('throttle:10,1')->block()->name('profile.legacy-claim');
         Route::get('/profile/previous-records', [GoogleOnboardingController::class, 'profile'])->name('profile.legacy-match');
         Route::post('/profile/previous-records/find', [GoogleOnboardingController::class, 'find'])->middleware('throttle:10,1')->block()->name('profile.legacy-match.find');
         Route::get('/profile/previous-records/matches', [GoogleOnboardingController::class, 'matches'])->name('profile.legacy-match.results');

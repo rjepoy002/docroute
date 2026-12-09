@@ -1,6 +1,34 @@
 const dialog = document.querySelector('[data-profile-settings]');
 if (dialog) {
-    const form = dialog.querySelector('form');
+    const form = dialog.querySelector('[data-profile-settings-form]');
+    const legacyPicker = dialog.querySelector('[data-legacy-picker]');
+    const legacySuggestions = dialog.querySelector('#profile-legacy-suggestions');
+    let suggestionRequest;
+    legacyPicker?.addEventListener('click', async event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        suggestionRequest?.abort();
+        suggestionRequest = new AbortController();
+        const {signal} = suggestionRequest;
+        const url = new URL(legacyPicker.href);
+        url.searchParams.set('inline', '1');
+        legacySuggestions.hidden = false;
+        legacySuggestions.setAttribute('aria-busy', 'true');
+        legacySuggestions.textContent = 'Loading suggested accounts?';
+        legacyPicker.setAttribute('aria-expanded', 'true');
+        try {
+            const response = await fetch(url, {signal});
+            if (response.redirected || !response.ok) throw new Error('Could not load suggestions');
+            const html = await response.text();
+            if (signal.aborted) return;
+            legacySuggestions.innerHTML = html;
+            if (dialog.open) legacySuggestions.querySelector('select')?.focus();
+        } catch {
+            if (!signal.aborted) location.assign(legacyPicker.href);
+        } finally {
+            if (!signal.aborted) legacySuggestions.removeAttribute('aria-busy');
+        }
+    });
     const fields = ['first_name', 'last_name', 'middle_initial'];
     const initial = JSON.parse(dialog.dataset.values);
     fields.forEach(key => { form.elements[key].value = initial[key] || ''; });
@@ -78,6 +106,13 @@ if (dialog) {
             });
             form.elements.middle_initial.value = form.elements.middle_initial.value.replace(/\.$/, '').toUpperCase();
             baseline = JSON.stringify(values());
+            if (legacySuggestions) {
+                suggestionRequest?.abort();
+                legacySuggestions.replaceChildren();
+                legacySuggestions.hidden = true;
+                legacySuggestions.removeAttribute('aria-busy');
+                legacyPicker.setAttribute('aria-expanded', 'false');
+            }
             dialog.close();
             opener?.focus();
             const notice = document.querySelector('[data-profile-success]');

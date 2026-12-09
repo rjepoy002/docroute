@@ -19,6 +19,125 @@ class GoogleOnboardingTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_profile_picker_links_a_surname_match_and_refreshes_all_queue_counts(): void
+    {
+        $department = Department::create(['code' => 'OPS', 'name' => 'Operations']);
+        $employee = User::factory()->create(['google_id' => 'picker', 'first_name' => 'Current', 'last_name' => "O'Neil"]);
+        $holder = User::factory()->create(['google_id' => 'existing-holder']);
+        $historical = $this->historical(91, $department, ['status' => 'Inactive', 'isgroup' => 1]);
+        DB::table('legacy_identity_mappings')->where('legacy_user_id', 91)->update(['state' => 'group']);
+        $this->historical(92, $department, ['fname' => 'Already Claimed']);
+        DB::table('legacy_record_associations')->insert([
+            'user_id' => $holder->id, 'legacy_user_id' => 92, 'reserved_user_id' => $holder->id,
+            'reserved_legacy_user_id' => 92, 'status' => 'confirmed', 'linked_at' => now(),
+            'authorized_by' => $holder->id, 'evidence' => 'Existing claim',
+        ]);
+        $ids = [$this->historicalDocument(91, $historical, 'review'), $this->historicalDocument(92, $historical, 'review')];
+        foreach ([91 => [92, 91], 92 => [91, 92]] as $legacyId => [$sender, $recipient]) {
+            DB::table('legacy_routing_projections')->insert([
+                'document_id' => $ids[$legacyId - 91], 'legacy_document_id' => $legacyId,
+                'sender_id' => $sender, 'holder_id' => $recipient, 'state' => 'pending',
+                'delivered_at' => now(), 'evidence' => '[]',
+            ]);
+        }
+
+        $this->actingAs($employee)->get('/dashboard')->assertOk()->assertSee('Not linked')->assertSee('Link Account')
+            ->assertViewHas('documentCounts', ['incoming' => 0, 'outgoing' => 0, 'pending' => 0, 'unseen' => 0, 'completed' => 0]);
+        $picker = $this->get('/profile/previous-records/link')->assertOk()->assertSee('Anna Marie Maria O')
+            ->assertDontSee('Already Claimed')->assertDontSee('private-username');
+        preg_match('/<option value="([a-zA-Z0-9]{32})"/', $picker->getContent(), $selection);
+        $this->post('/profile/previous-records/link', ['candidate' => str_repeat('x', 32)])->assertForbidden();
+        $this->post('/profile/previous-records/link', ['candidate' => $selection[1]])->assertRedirect('/dashboard');
+
+        $this->assertSame('Current', $employee->fresh()->first_name);
+        $this->assertDatabaseHas('legacy_record_associations', ['reserved_legacy_user_id' => 91, 'reserved_user_id' => $employee->id]);
+        $this->assertDatabaseHas('legacy_record_associations', ['reserved_legacy_user_id' => 92, 'reserved_user_id' => $holder->id]);
+        $this->assertDatabaseHas('documents', ['id' => $ids[0], 'created_by' => $historical->id, 'current_route_id' => null]);
+        $this->get('/dashboard')->assertOk()->assertViewHas('documentCounts',
+            ['incoming' => 1, 'outgoing' => 1, 'pending' => 1, 'unseen' => 1, 'completed' => 0]);
+        $this->get('/documents/historical')->assertOk()->assertSee('Historical record 91')->assertSee('Historical record 92');
+        $this->assertFalse(LegacyRecordLinks::routingAssociation($employee)->exists());
+        $this->put(route('documents.historical.action', [$ids[0], 'receive']), [
+            'association_id' => DB::table('legacy_record_associations')->where('user_id', $employee->id)->value('id'),
+            'version' => 1,
+        ])->assertForbidden();
+        $this->post(route('profile.legacy-unlink'), ['unlink_confirmation' => 'UNLINK'])->assertRedirect();
+        $this->get('/dashboard')->assertOk()->assertViewHas('documentCounts',
+            ['incoming' => 0, 'outgoing' => 0, 'pending' => 0, 'unseen' => 0, 'completed' => 0]);
+    }
+
+    public function test_administrator_can_claim_from_settings_and_a_stale_picker_cannot_transfer_the_claim(): void
+    {
+        $department = Department::create(['code' => 'OPS', 'name' => 'Operations']);
+        $this->historical(91, $department);
+        $admin = User::factory()->create(['role' => 'admin', 'google_id' => 'profile-admin', 'last_name' => "O'Neil"]);
+        $employee = User::factory()->create(['last_name' => "O'Neil"]);
+
+        $this->actingAs($admin)->get('/dashboard?profile=settings')->assertOk()
+            ->assertSee('Not linked')->assertSee('Link Account');
+        $this->get(route('profile.legacy-picker'))->assertOk();
+        $adminPicker = session('legacy_picker');
+
+        $this->actingAs($employee)->get(route('profile.legacy-picker'))->assertOk();
+        $employeePicker = session('legacy_picker');
+
+        $this->actingAs($admin)->withSession(['legacy_picker' => $adminPicker])
+            ->post(route('profile.legacy-claim'), ['candidate' => array_key_first($adminPicker['tokens'])])
+            ->assertRedirect('/dashboard');
+        $this->assertSame('admin', $admin->fresh()->role);
+        $this->patchJson(route('profile.update'), ['first_name' => 'Admin', 'last_name' => 'Changed'])->assertOk();
+        $this->get(route('profile.legacy-picker'))->assertRedirect(route('dashboard', ['profile' => 'settings']));
+
+        $this->actingAs($employee)->withSession(['legacy_picker' => $employeePicker])
+            ->post(route('profile.legacy-claim'), ['candidate' => array_key_first($employeePicker['tokens'])])
+            ->assertRedirect(route('dashboard', ['profile' => 'settings']))
+            ->assertSessionHas('legacy_link_feedback', fn ($message) => str_contains($message, 'already linked'));
+        $this->assertDatabaseHas('legacy_record_associations', ['reserved_legacy_user_id' => 91, 'reserved_user_id' => $admin->id]);
+        $this->assertDatabaseHas('notifications', ['notifiable_id' => $admin->id, 'type' => 'legacy.admin_conflict']);
+    }
+
+    public function test_profile_picker_ranks_normalized_surnames_and_first_names_and_excludes_unrelated_accounts(): void
+    {
+        $department = Department::create(['code' => 'OPS', 'name' => 'Operations']);
+        $user = User::factory()->create(['first_name' => 'Ana Maria', 'last_name' => '  DEL   ROSARIO  ']);
+        $this->historical(91, $department, ['fname' => 'Alma', 'lname' => 'Del Rosario']);
+        $this->historical(92, $department, ['fname' => 'Ana Celia', 'lname' => 'del rosario']);
+        $this->historical(93, $department, ['fname' => 'ANA  MARIA', 'lname' => " deL\t  rOSARIO "]);
+        $this->historical(94, $department, ['fname' => 'Ana Maria', 'lname' => 'Rosario']);
+        $this->historical(95, $department, ['fname' => 'Unrelated', 'lname' => 'Rosariosa']);
+        $this->historical(96, $department, ['fname' => 'Unrelated', 'lname' => 'Del Cruz']);
+
+        $this->actingAs($user)->get(route('profile.legacy-picker', ['inline' => 1]))
+            ->assertOk()
+            ->assertSeeInOrder(['ANA  MARIA', 'Ana Celia', 'Alma', 'Ana Maria Maria Rosario'])
+            ->assertSee('Operations')->assertSee('Historical designation')
+            ->assertDontSee('Unrelated')->assertDontSee('auth-layout', false);
+        $this->assertSame([93, 92, 91, 94], array_values(session('legacy_picker.tokens')));
+    }
+
+    public function test_profile_picker_uses_the_new_saved_surname_and_expires_the_old_suggestions(): void
+    {
+        $department = Department::create(['code' => 'OPS', 'name' => 'Operations']);
+        $user = User::factory()->create(['first_name' => 'Ana', 'last_name' => 'Cruz']);
+        $this->historical(91, $department, ['lname' => 'Cruz']);
+        $this->historical(92, $department, ['lname' => 'Santos']);
+
+        $this->actingAs($user)->get(route('profile.legacy-picker'))->assertOk()->assertSee('Cruz')->assertDontSee('Santos');
+        $oldToken = array_key_first(session('legacy_picker.tokens'));
+
+        $this->patchJson(route('profile.update'), ['first_name' => 'Ana', 'last_name' => 'Santos'])->assertOk();
+        $this->post(route('profile.legacy-claim'), ['candidate' => $oldToken])
+            ->assertRedirect(route('profile.legacy-picker'))->assertSessionHasErrors('candidate');
+        $this->assertDatabaseCount('legacy_record_associations', 0);
+        $this->get(route('profile.legacy-picker'))->assertOk()->assertSee('Santos')->assertDontSee('Cruz');
+
+        $this->patchJson(route('profile.update'), ['first_name' => 'Ana', 'last_name' => 'Missing'])->assertOk();
+        $this->get(route('profile.legacy-picker'))->assertOk()
+            ->assertSee('No matching previous DocRoute accounts found. Please check the last name in your Profile Settings.')
+            ->assertDontSee('Cruz')->assertDontSee('Santos')->assertDontSee('Show All Accounts');
+        $this->assertSame([], session('legacy_picker.tokens'));
+    }
+
     public function test_verified_unregistered_google_account_starts_restricted_onboarding(): void
     {
         $identity = (new GoogleUser)->setRaw(['email_verified' => true, 'given_name' => 'Example'])

@@ -14,6 +14,8 @@ use Illuminate\Validation\ValidationException;
 
 class LegacyRecordLinks
 {
+    public const PROFILE_CLAIM_EVIDENCE = 'self-confirmed in Profile Settings';
+
     public static function historicalUserId(User $user): ?int
     {
         $id = self::historicalUser($user)->value('m.user_id');
@@ -27,7 +29,7 @@ class LegacyRecordLinks
             ->join('legacy_identity_mappings as m', 'm.legacy_user_id', '=', 'a.legacy_user_id')->select('m.user_id');
     }
 
-    private static function activeAssociations(int $userId): Builder
+    public static function activeAssociations(int $userId): Builder
     {
         return DB::table('legacy_record_associations as a')
             ->where('a.reserved_user_id', $userId)->where('a.user_id', $userId)
@@ -37,7 +39,7 @@ class LegacyRecordLinks
 
     public static function routingAssociation(User $user): Builder
     {
-        return self::activeAssociations($user->id);
+        return self::activeAssociations($user->id)->where('a.evidence', '!=', self::PROFILE_CLAIM_EVIDENCE);
     }
 
     public static function authorizedArchiveIdentities(User $user): Builder
@@ -72,6 +74,99 @@ class LegacyRecordLinks
 
                 return $row;
             });
+    }
+
+    public function claimableAccounts(User $user)
+    {
+        $lastName = self::normalize($user->last_name ?? '');
+        if ($lastName === '') {
+            return collect();
+        }
+
+        $firstName = self::normalize($user->first_name ?? '');
+        $givenName = Str::before($firstName, ' ');
+        $surname = self::surnameWords($lastName);
+
+        return DB::table('legacy_users as l')
+            ->join('legacy_identity_mappings as m', 'm.legacy_user_id', '=', 'l.id')
+            ->whereNotExists(fn (Builder $claimed) => $claimed->selectRaw('1')->from('legacy_record_associations as a')
+                ->whereColumn('a.reserved_legacy_user_id', 'l.id'))
+            ->orderBy('l.lname')->orderBy('l.fname')->orderBy('l.id')
+            ->select('l.id', 'l.fname', 'l.mname', 'l.lname', 'l.designation', 'l.department')
+            ->cursor()
+            ->map(function ($account) use ($lastName, $surname, $firstName, $givenName) {
+                $candidateSurname = self::normalize($account->lname);
+                $candidateWords = self::surnameWords($candidateSurname);
+                $shorter = mb_strlen($surname) <= mb_strlen($candidateWords) ? $surname : $candidateWords;
+                $surnameRank = match (true) {
+                    $lastName === $candidateSurname => 2,
+                    mb_strlen(str_replace(' ', '', $shorter)) >= 3
+                        && (str_contains(" $surname ", " $candidateWords ") || str_contains(" $candidateWords ", " $surname ")) => 1,
+                    default => 0,
+                };
+
+                $candidateFirstName = self::normalize($account->fname);
+                $firstNameRank = match (true) {
+                    $firstName !== '' && $firstName === $candidateFirstName => 2,
+                    $givenName !== '' && $givenName === Str::before($candidateFirstName, ' ') => 1,
+                    default => 0,
+                };
+
+                return ['account' => $account, 'surname' => $surnameRank, 'first_name' => $firstNameRank];
+            })
+            ->filter(fn (array $match) => $match['surname'] > 0)
+            ->collect()
+            ->sortBy([['surname', 'desc'], ['first_name', 'desc']])
+            ->take(6)
+            ->pluck('account');
+    }
+
+    private static function surnameWords(string $name): string
+    {
+        return trim(preg_replace('/[\s-]+/u', ' ', $name) ?? $name);
+    }
+
+    public function claimFromProfile(User $actor, int $legacyId, int $resetVersion, ?string $suggestedSurname): string
+    {
+        return DB::transaction(function () use ($actor, $legacyId, $resetVersion, $suggestedSurname) {
+            $user = User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
+            abort_unless($user->is_active && $user->hasCompleteProfile(), 403);
+            if ((int) $user->association_reset_version !== $resetVersion) {
+                $this->invalid('Choose your previous account again before confirming.');
+            }
+
+            if ($suggestedSurname !== self::normalize($user->last_name ?? '')) {
+                return 'suggestions_changed';
+            }
+
+            // The mapping exists before any claim and serializes competing claims for this identity.
+            $mapping = DB::table('legacy_identity_mappings')->where('legacy_user_id', $legacyId)->lockForUpdate()->first();
+            if (! $mapping) {
+                return 'unavailable';
+            }
+
+            $reservation = DB::table('legacy_record_associations')->where('reserved_legacy_user_id', $legacyId)->lockForUpdate()->first();
+            $profile = $user->only('first_name', 'last_name', 'middle_initial', 'department_id', 'designation');
+            if ($reservation && (int) $reservation->user_id !== $user->id) {
+                app(LegacyLinkConflicts::class)->record($user, $reservation, $mapping->user_id, $profile);
+
+                return 'conflict';
+            }
+            $current = DB::table('legacy_record_associations')->where('reserved_user_id', $user->id)->lockForUpdate()->first();
+            if ($current) {
+                return (int) $current->legacy_user_id === $legacyId ? $current->status : 'unlink_required';
+            }
+
+            $id = DB::table('legacy_record_associations')->insertGetId([
+                'user_id' => $user->id, 'legacy_user_id' => $legacyId, 'reserved_user_id' => $user->id,
+                'reserved_legacy_user_id' => $legacyId, 'authorized_by' => $user->id,
+                'status' => 'confirmed', 'evidence' => self::PROFILE_CLAIM_EVIDENCE, 'linked_at' => now(),
+            ]);
+            $this->audit($user->id, $user->id, $legacyId, 'legacy.match_confirmed', null, 'confirmed', $id,
+                self::PROFILE_CLAIM_EVIDENCE, $profile);
+
+            return 'confirmed';
+        }, 3);
     }
 
     public static function normalize(string $value): string
@@ -219,8 +314,9 @@ class LegacyRecordLinks
                 }
             } else {
                 $user = User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
-                abort_unless($user->is_active && $user->google_id && $user->email_verified_at, 403);
                 $association = DB::table('legacy_record_associations')->where('reserved_user_id', $user->id)->lockForUpdate()->first();
+                abort_unless($user->is_active && ($association?->evidence === self::PROFILE_CLAIM_EVIDENCE
+                    || ($user->google_id && $user->email_verified_at)), 403);
             }
             if (! $association || $association->status === 'revoked' || ($correctionId === null && ! in_array($association->status, ['linked', 'confirmed'], true))) {
                 return false;
@@ -249,13 +345,16 @@ class LegacyRecordLinks
             $conflicts->audit($actor->id, $association, 'legacy.reservation_released', ['status' => $status, 'reason' => $reason]);
             if ($correctionId !== null) {
                 $holder = User::whereKey($association->user_id)->lockForUpdate()->firstOrFail();
-                abort_if($holder->isAdmin() || ! $holder->google_id, 403);
+                abort_if(($holder->isAdmin() || ! $holder->google_id) && $association->evidence !== self::PROFILE_CLAIM_EVIDENCE, 403);
+            }
+            if ($correctionId !== null && ! $holder->isAdmin()) {
                 $before = $holder->only(['name', 'first_name', 'last_name', 'middle_initial', 'designation', 'department_id', 'profile_completed_at']);
                 $holder->forceFill(['name' => 'Employee', 'first_name' => null, 'last_name' => null, 'middle_initial' => null,
                     'designation' => null, 'department_id' => null, 'profile_completed_at' => null,
                     'association_reset_version' => (int) $holder->association_reset_version + 1])->save();
                 DB::table('google_onboarding_requests')->where('status', 'pending')
-                    ->where(fn ($q) => $q->where('user_id', $holder->id)->orWhere('google_subject', $holder->google_id))
+                    ->where(fn ($q) => $q->where('user_id', $holder->id)
+                        ->when($holder->google_id, fn ($q) => $q->orWhere('google_subject', $holder->google_id)))
                     ->update(['status' => 'reset', 'updated_at' => now()]);
                 $conflicts->audit($actor->id, $association, 'legacy.profile_reset', ['profile' => $before, 'reason' => $reason]);
                 $conflicts->notify($holder->id, 'Account Association Reset',

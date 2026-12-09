@@ -47,7 +47,7 @@ class LegacyLinkConflicts
             ]);
             $this->notify($conflict->requester_id, 'Previous Account Available',
                 'The previous DocRoute account you attempted to link has been released. You may search for the account and attempt linking again.',
-                'Link Previous Records', 'profile.legacy-match');
+                'Link Previous Records', 'profile.legacy-picker');
             $this->audit($actor, $association, 'legacy.conflict_resolved', ['conflict_id' => $conflict->id, 'reason' => $reason]);
         }
     }

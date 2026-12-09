@@ -74,6 +74,10 @@ class LegacyLinkConflictController extends Controller
         abort_if(! $row, 404);
         $links->unlink($request->user(), $row->association_id, $data + ['evidence' => $data['reason'], 'conflict_id' => $conflict]);
 
-        return back()->with('success', 'Association released and employee profile reset.');
+        $holder = User::findOrFail($row->holder_id);
+
+        return back()->with('success', $holder->isAdmin()
+            ? 'Association released.'
+            : 'Association released and employee profile reset.');
     }
 }

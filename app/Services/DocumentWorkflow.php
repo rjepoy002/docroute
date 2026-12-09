@@ -61,7 +61,6 @@ class DocumentWorkflow
                 $document = Document::create($number + [
                     'title' => $data['title'],
                     'description' => $data['description'] ?? null,
-                    'document_type' => $data['document_type'] ?? null,
                     'priority' => $data['priority'] ?? 'Normal',
                     'creation_token' => $token,
                     'created_by' => $sender->id,
@@ -212,6 +211,7 @@ class DocumentWorkflow
                 $changes += ['state' => 'received', 'received_at' => now()];
                 $boundSender = DB::table('legacy_record_associations')
                     ->where('reserved_legacy_user_id', $projection->sender_id)
+                    ->where('evidence', '!=', LegacyRecordLinks::PROFILE_CLAIM_EVIDENCE)
                     ->whereColumn('legacy_user_id', 'reserved_legacy_user_id')->whereColumn('user_id', 'reserved_user_id')
                     ->whereIn('status', ['confirmed', 'linked'])->whereNull('unlinked_at')->lockForUpdate()->first();
                 $sender = $boundSender ? User::whereKey($boundSender->user_id)->lockForUpdate()->first() : null;

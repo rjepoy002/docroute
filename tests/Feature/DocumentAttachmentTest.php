@@ -35,7 +35,7 @@ class DocumentAttachmentTest extends TestCase
         $department = Department::create(['name' => 'Office', 'code' => 'OFF', 'is_active' => true]);
         [$this->sender, $this->recipient, $this->outsider] = User::factory()->count(3)->create(['department_id' => $department->id]);
         $this->payload = [
-            'title' => 'Office memorandum', 'document_type' => 'Memorandum', 'priority' => 'High',
+            'title' => 'Office memorandum', 'priority' => 'High',
             'department_id' => $department->id, 'recipient_id' => $this->recipient->id,
             'creation_token' => (string) Str::uuid(),
         ];
@@ -67,7 +67,7 @@ class DocumentAttachmentTest extends TestCase
         $document = Document::sole();
         $attachment = $document->attachments()->sole();
         $this->assertSame('High', $document->priority);
-        $this->assertSame('Memorandum', $document->document_type);
+        $this->assertNull($document->document_type);
         Storage::disk('local')->assertExists($attachment->storage_path);
         $this->assertCount(1, Storage::disk('local')->allFiles());
         foreach (['preview', 'download'] as $action) {

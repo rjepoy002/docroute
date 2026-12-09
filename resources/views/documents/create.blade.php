@@ -21,17 +21,9 @@
     <input type="hidden" name="creation_token" value="{{ old('creation_token', (string) \Illuminate\Support\Str::uuid()) }}">
     <section class="{{ $panel }}" aria-labelledby="document-info-heading">
         <h2 id="document-info-heading" class="font-semibold">Document information</h2>
-        <label class="block text-sm font-medium">Document title
-            <input name="title" value="{{ old('title') }}" required maxlength="255" class="{{ $field }}">
-        </label>
-        <div class="grid gap-3 sm:grid-cols-2">
-            <label class="block text-sm font-medium">Document type <span class="font-normal text-slate-500">(optional)</span>
-                <select name="document_type" class="{{ $field }}">
-                    <option value="">Select type</option>
-                    @foreach(['Memorandum', 'Letter', 'Request', 'Report', 'Others'] as $type)
-                        <option @selected(old('document_type') === $type)>{{ $type }}</option>
-                    @endforeach
-                </select>
+        <div class="grid gap-3 sm:grid-cols-4">
+            <label class="block text-sm font-medium sm:col-span-3">Document title
+                <input name="title" value="{{ old('title') }}" required maxlength="255" class="{{ $field }}">
             </label>
             <label class="block text-sm font-medium">Priority
                 <select name="priority" class="{{ $field }}">

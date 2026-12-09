@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\LegacyRecordLinks;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
@@ -22,7 +23,8 @@ class LegacyRoutingProjection extends Model
                 ->on('reservation.reserved_legacy_user_id', '=', 'holder.id')
                 ->on('reservation.reserved_legacy_user_id', '=', 'reservation.legacy_user_id')
                 ->on('reservation.reserved_user_id', '=', 'reservation.user_id')
-                ->whereIn('reservation.status', ['linked', 'confirmed'])->whereNull('reservation.unlinked_at'))
+                ->whereIn('reservation.status', ['linked', 'confirmed'])->whereNull('reservation.unlinked_at')
+                ->where('reservation.evidence', '!=', LegacyRecordLinks::PROFILE_CLAIM_EVIDENCE))
             ->leftJoin('users as employee', fn ($join) => $join->on('employee.id', '=', 'reservation.reserved_user_id')->where('employee.is_active', true))
             ->leftJoin('departments as current_department', 'current_department.id', '=', 'employee.department_id')
             ->select('legacy_routing_projections.*', 'holder.fname as holder_first', 'holder.lname as holder_last',

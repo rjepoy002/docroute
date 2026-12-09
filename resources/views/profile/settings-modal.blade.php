@@ -1,6 +1,6 @@
 @php
     $profileUser = auth()->user();
-    $connectedLegacy = $profileUser->google_id ? app(\App\Services\LegacyRecordLinks::class)->connected($profileUser) : null;
+    $connectedLegacy = app(\App\Services\LegacyRecordLinks::class)->connected($profileUser);
     if ($connectedLegacy) {
         $historicalName = trim(implode(' ', array_filter([$connectedLegacy->fname, $connectedLegacy->mname, $connectedLegacy->lname])));
         $historicalDepartment = \App\Models\Department::where('code', $connectedLegacy->department)->value('name') ?? $connectedLegacy->department;

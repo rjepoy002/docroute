@@ -41,7 +41,7 @@
             @endforeach
         </div>
         <div class="auth-notice mt-4"><div><strong>Retain your previous documents</strong>
-            <p>Confirming the match saves it to your DocRoute account. Access to historical documents and routing records is authorized separately.</p>
+            <p>Confirming an available account links its historical documents and routing records to your DocRoute account.</p>
             <p>Your Google email address will be used for easier and more convenient access to DocRoute v2.</p>
         </div></div>
         <a class="auth-google mt-4" href="{{ $back }}">This is not my account</a>

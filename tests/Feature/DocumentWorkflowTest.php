@@ -66,6 +66,8 @@ class DocumentWorkflowTest extends TestCase
         $document = Document::firstOrFail();
         $this->assertMatchesRegularExpression('/^DR-'.now('Asia/Manila')->year.'-\d{6,}$/', $document->tracking_number);
         $this->assertSame($this->sender->id, $document->created_by);
+        $this->assertNull($document->document_type);
+        $this->assertSame('Normal', $document->priority);
         $this->assertSame('pending', $document->currentRoute->status);
         $this->assertSame($this->recipient->id, $document->currentRoute->to_user_id);
         $this->assertSame($this->destination->id, $document->currentRoute->to_department_id);

@@ -81,7 +81,7 @@ class Document extends Model
 
     public function scopeQueue(Builder $query, User $user, string $queue): Builder
     {
-        $association = LegacyRecordLinks::routingAssociation($user)->select('a.legacy_user_id');
+        $association = LegacyRecordLinks::activeAssociations($user->id)->select('a.legacy_user_id');
 
         return $query->where(fn (Builder $branch) => $branch
             ->where(function (Builder $native) use ($user, $queue) {

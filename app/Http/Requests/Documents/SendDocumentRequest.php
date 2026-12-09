@@ -27,7 +27,6 @@ class SendDocumentRequest extends FormRequest
 
         if ($this->isMethod('post')) {
             $rules += [
-                'document_type' => ['nullable', Rule::in(['Memorandum', 'Letter', 'Request', 'Report', 'Others'])],
                 'priority' => ['nullable', Rule::in(['Normal', 'High', 'Urgent'])],
                 'creation_token' => ['nullable', 'uuid'],
                 'attachment_count' => ['sometimes', 'integer', 'min:0', 'max:'.config('document-attachments.max_files')],

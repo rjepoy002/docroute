@@ -14,6 +14,46 @@ use Illuminate\Validation\Rule;
 
 class GoogleOnboardingController extends Controller
 {
+    public function picker(Request $request, LegacyRecordLinks $links)
+    {
+        $user = $request->user();
+        if ($links->connected($user)) {
+            return to_route('dashboard', ['profile' => 'settings']);
+        }
+
+        $candidates = $links->claimableAccounts($user)->keyBy(fn () => Str::random(32));
+        $request->session()->put('legacy_picker', [
+            'user_id' => $user->id,
+            'reset_version' => (int) $user->association_reset_version,
+            'surname' => LegacyRecordLinks::normalize($user->last_name ?? ''),
+            'tokens' => $candidates->map(fn ($account) => $account->id)->all(),
+        ]);
+
+        return view('profile.legacy-picker', [
+            'candidates' => $candidates,
+            'departmentNames' => Department::whereIn('code', $candidates->pluck('department')->filter()->unique())->pluck('name', 'code'),
+        ])->fragmentIf($request->boolean('inline'), 'legacy-suggestions');
+    }
+
+    public function claim(Request $request, LegacyRecordLinks $links)
+    {
+        $user = $request->user();
+        $data = $request->validate(['candidate' => ['required', 'string', 'size:32']]);
+        $picker = $request->session()->get('legacy_picker', []);
+        $legacyId = $picker['tokens'][$data['candidate']] ?? null;
+        abort_unless(($picker['user_id'] ?? null) === $user->id && $legacyId !== null, 403);
+
+        $status = $links->claimFromProfile($user, $legacyId, $picker['reset_version'], $picker['surname'] ?? null);
+        $request->session()->forget('legacy_picker');
+
+        if ($status === 'suggestions_changed') {
+            return to_route('profile.legacy-picker')
+                ->withErrors(['candidate' => 'Your last name changed. Choose from the updated suggestions.']);
+        }
+
+        return $this->linkFeedback($status, true);
+    }
+
     public function profile(Request $request)
     {
         $identity = $this->identity($request);
@@ -104,21 +144,23 @@ class GoogleOnboardingController extends Controller
             $request->session()->regenerate(true);
         }
         $request->session()->forget(['google_onboarding', 'legacy_match_profile', 'legacy_match_tokens', 'legacy_match_ambiguous', 'url.intended']);
-        if ($result['association_status'] === 'linked') {
+        return $this->linkFeedback($result['association_status'], $result['attempted_link']);
+    }
+
+    private function linkFeedback(?string $status, bool $attempted)
+    {
+        if (in_array($status, ['linked', 'confirmed'], true)) {
             return to_route('dashboard')->with('legacy_link_feedback', 'Previous records successfully linked.');
         }
-        if ($result['association_status'] === 'confirmed') {
-            return to_route('dashboard')->with('legacy_link_feedback', 'Previous account match saved. Historical document access requires separate authorization.');
-        }
-        if ($result['association_status'] === 'conflict') {
+        if ($status === 'conflict') {
             return to_route('dashboard', ['profile' => 'settings'])->with('legacy_link_feedback',
-                'The system administrator has been notified of this account linking conflict.');
+                'That previous account is already linked to another user. The system administrator has been notified of this account linking conflict.');
         }
-        if ($result['association_status'] === 'unlink_required') {
+        if ($status === 'unlink_required') {
             return to_route('dashboard', ['profile' => 'settings'])->with('legacy_link_feedback',
                 'Unlink your current previous account before linking a different one.');
         }
-        if ($result['attempted_link']) {
+        if ($attempted) {
             return to_route('dashboard', ['profile' => 'settings'])
                 ->with('legacy_link_feedback', 'The selected previous account is unavailable. You can continue using DocRoute.');
         }
