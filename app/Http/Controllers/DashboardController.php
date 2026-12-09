@@ -16,6 +16,7 @@ class DashboardController extends Controller
 
         return view('dashboard', [
             'documentCounts' => $overview->forUser($request->user()),
+            'urgentAwaitingAction' => $overview->urgentAwaitingActionForUser($request->user()),
             'historicalCounts' => $overview->historicalForUser($request->user()),
             'recentDocuments' => $overview->recentForUser($request->user()),
         ]);

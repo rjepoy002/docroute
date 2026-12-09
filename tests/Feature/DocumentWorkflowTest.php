@@ -397,6 +397,28 @@ class DocumentWorkflowTest extends TestCase
         $this->get(route('documents.incoming'))->assertOk()->assertDontSee('Unseen </span>', false);
     }
 
+    public function test_document_lists_use_the_sidebar_for_categories_counts_and_active_navigation(): void
+    {
+        $this->send();
+        $this->actingAs($this->recipient);
+        $counts = ['incoming' => 1, 'outgoing' => 0, 'pending' => 1, 'unseen' => 1, 'index' => 1, 'historical' => 0];
+        foreach (array_keys($counts) as $category) {
+            $response = $this->get(route('documents.'.$category))->assertOk();
+            $html = new \DOMDocument;
+            $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+            $xpath = new \DOMXPath($html);
+            $this->assertSame(0, $xpath->query('//*[@data-document-list]/nav')->length);
+            $this->assertSame(1, $xpath->query('//*[@data-document-list]/header/following-sibling::*[1][self::form[@data-list-form]]')->length);
+            foreach ($counts as $key => $count) {
+                $url = route('documents.'.$key);
+                $link = $xpath->query("//aside[@id='application-sidebar']//a[@href='$url']");
+                $this->assertSame(1, $link->length);
+                $this->assertSame((string) $count, $xpath->evaluate('normalize-space(./span[last()])', $link->item(0)));
+                $this->assertSame($key === $category ? 'page' : '', $link->item(0)->getAttribute('aria-current'));
+            }
+        }
+    }
+
     public function test_native_tracking_keeps_current_status_in_header_and_one_title_per_event(): void
     {
         $document = $this->send();
@@ -528,6 +550,200 @@ class DocumentWorkflowTest extends TestCase
         }
         $this->get(route('documents.incoming', ['sort' => 'title_desc']))->assertOk()
             ->assertViewHas('documents', fn ($page) => $page->pluck('title')->all() === ['Zebra memo', 'Alpha memo']);
+    }
+
+    public function test_priorities_are_validated_saved_and_displayed_in_lists_and_tracking(): void
+    {
+        foreach (['Normal', 'High', 'Urgent'] as $priority) {
+            $document = $this->actingAs($this->sender)
+                ->postJson(route('documents.store'), $this->payload(['title' => "Priority sample $priority", 'priority' => $priority]))
+                ->assertOk();
+            $saved = Document::where('title', "Priority sample $priority")->sole();
+            $document->assertJsonPath('redirect', route('documents.show', $saved));
+            $this->assertSame($priority, $saved->priority);
+            $badge = 'data-document-priority="'.$priority.'"';
+            foreach (['outgoing' => $this->sender, 'incoming' => $this->recipient, 'pending' => $this->recipient,
+                'unseen' => $this->recipient, 'index' => $this->recipient] as $folder => $viewer) {
+                $list = $this->actingAs($viewer)->get(route('documents.'.$folder, ['priority' => $priority]))
+                    ->assertOk()->assertViewHas('documents', fn ($page) => $page->pluck('id')->all() === [$saved->id])
+                    ->assertSee('Filter (1)')->assertSee('data-document-row', false)->assertSee($badge, false);
+                $html = new \DOMDocument;
+                $html->loadHTML($list->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+                $xpath = new \DOMXPath($html);
+                $trackingNumber = $xpath->query("//a[@data-document-tracking]//span[@data-document-priority='$priority']/preceding-sibling::span[1]")->item(0);
+                $this->assertSame($saved->tracking_number, $trackingNumber?->textContent);
+            }
+            $dashboard = $this->get(route('dashboard'))->assertOk();
+            $html = new \DOMDocument;
+            $html->loadHTML($dashboard->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+            $xpath = new \DOMXPath($html);
+            $trackingNumber = $xpath->query("//section[@aria-labelledby='recent-heading']//span[@data-document-priority='$priority']/preceding-sibling::span[1]")->item(0);
+            $this->assertSame($saved->tracking_number, $trackingNumber?->textContent);
+            $this->get(route('documents.show', $saved))->assertOk()->assertSee($badge, false);
+        }
+
+        $this->actingAs($this->sender)->get(route('documents.create'))->assertOk()
+            ->assertSeeInOrder(['value="Normal" selected', 'value="High"', 'value="Urgent"'], false)
+            ->assertDontSee('value="Low"', false);
+        foreach (['Low', 'Critical'] as $invalid) {
+            $this->postJson(route('documents.store'), $this->payload(['priority' => $invalid]))
+                ->assertUnprocessable()->assertJsonValidationErrors('priority');
+            $this->getJson(route('documents.outgoing', ['priority' => $invalid]))
+                ->assertUnprocessable()->assertJsonValidationErrors('priority');
+        }
+        $this->get(route('documents.outgoing'))->assertOk()
+            ->assertSeeInOrder(['All priorities</option>', '>Normal</option>', '>High</option>', '>Urgent</option>'], false)
+            ->assertDontSee('value="Low"', false);
+        $this->from(route('documents.create'))->post(route('documents.store'), $this->payload(['title' => '', 'priority' => 'High']))
+            ->assertRedirect(route('documents.create'))->assertSessionHasErrors('title');
+        $this->get(route('documents.create'))->assertOk()->assertSee('value="High" selected', false);
+        $this->assertDatabaseCount('documents', 3);
+    }
+
+    public function test_list_row_numbers_follow_the_current_paginated_results(): void
+    {
+        $workflow = app(DocumentWorkflow::class);
+        foreach (range(1, 12) as $number) {
+            $workflow->create($this->sender, $this->payload([
+                'title' => sprintf('Memo %02d', $number),
+                'priority' => $number <= 3 ? 'High' : 'Normal',
+            ]));
+        }
+        $scenarios = [
+            [['per_page' => 10], range(1, 10), 'Memo 03'],
+            [['per_page' => 10, 'page' => 2], [11, 12], 'Memo 05'],
+            [['per_page' => 10, 'page' => 2, 'sort' => 'title_asc'], [11, 12], 'Memo 11'],
+            [['per_page' => 10, 'priority' => 'High', 'sort' => 'title_asc'], [1, 2, 3], 'Memo 01'],
+            [['per_page' => 25, 'search' => 'Memo 11', 'sort' => 'activity'], [1], 'Memo 11'],
+        ];
+        $this->actingAs($this->recipient);
+        foreach ($scenarios as [$parameters, $numbers, $firstTitle]) {
+            $response = $this->get(route('documents.incoming', $parameters))->assertOk()
+                ->assertViewHas('documents', fn ($page) => $page->first()->title === $firstTitle);
+            $html = new \DOMDocument;
+            $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+            $xpath = new \DOMXPath($html);
+            $headers = $xpath->query('//*[@data-list-results]//thead/tr/th');
+            $this->assertSame('No.', trim($headers->item(0)->textContent));
+            $this->assertSame('Document', trim($headers->item(1)->textContent));
+            $this->assertSame(7, $headers->length);
+            $this->assertSame($numbers, array_map(
+                fn ($cell) => (int) trim($cell->textContent),
+                iterator_to_array($xpath->query('//tr[@data-document-row]/td[1]'))
+            ));
+        }
+
+        $this->get(route('documents.incoming', ['priority' => 'Urgent']))->assertOk()
+            ->assertSee('No matching documents')->assertDontSee('data-document-row', false);
+    }
+
+    public function test_priority_filter_combines_with_workspace_filters_and_survives_tracking_navigation(): void
+    {
+        $workflow = app(DocumentWorkflow::class);
+        $urgent = $workflow->create($this->sender, $this->payload(['priority' => 'Urgent']));
+        $workflow->create($this->sender, $this->payload(['priority' => 'High']));
+        $workflow->create($this->sender, $this->payload(['title' => 'Unrelated report', 'priority' => 'Urgent']));
+        $filters = ['search' => 'memorandum', 'status' => 'pending', 'priority' => 'Urgent',
+            'department_id' => $this->destination->id, 'sort' => 'priority_highest', 'per_page' => 10];
+        $origin = route('documents.incoming', $filters, false);
+        $this->actingAs($this->recipient)->get($origin)->assertOk()->assertSee('Filter (3)')
+            ->assertViewHas('documents', fn ($page) => $page->pluck('id')->all() === [$urgent->id])
+            ->assertSee(route('documents.incoming', ['sort' => 'priority_highest', 'per_page' => 10, 'search' => 'memorandum']));
+        $this->get(route('documents.show', ['document' => $urgent, 'return_to' => $origin]))->assertOk()->assertSee($origin);
+        $this->actingAs($this->next)->get(route('documents.index', $filters))->assertOk()
+            ->assertViewHas('documents', fn ($page) => $page->total() === 0);
+        $this->act($this->next, $urgent, 'receive')->assertForbidden();
+    }
+
+    public function test_priority_sort_ranks_all_pages_and_places_unclassified_history_last(): void
+    {
+        $this->freezeTime();
+        $workflow = app(DocumentWorkflow::class);
+        $groups = [];
+        foreach (['Low', 'Urgent', 'Normal', 'High'] as $priority) {
+            foreach (range(1, 3) as $index) {
+                $groups[$priority][] = $workflow->create($this->sender, $this->payload([
+                    'priority' => $priority === 'Low' ? 'Normal' : $priority,
+                    'title' => "Memo $priority $index",
+                ]))->id;
+            }
+            DB::table('documents')->where('id', $groups[$priority][0])->update(['updated_at' => now()->addHour()]);
+            [$first, $second, $third] = $groups[$priority];
+            $groups[$priority] = [$first, $third, $second];
+        }
+        DB::table('documents')->whereIn('id', $groups['Low'])->update(['priority' => 'Low']);
+        $groups['Normal'] = [$groups['Normal'][0], $groups['Low'][0], $groups['Normal'][1], $groups['Normal'][2],
+            $groups['Low'][1], $groups['Low'][2]];
+        DB::table('legacy_documents')->insert([
+            'id' => 1, 'id_track' => 'ARCHIVED-1', 'title' => 'Historic memo', 'description' => '',
+            'author' => 1, 'datecreated' => '2024-01-31 09:07:00', 'status' => 'closed', 'tracking_conflict' => false,
+        ]);
+        $historical = DB::table('documents')->insertGetId([
+            'legacy_document_id' => 1, 'legacy_state' => 'closed', 'tracking_number' => 'ARCHIVED-1',
+            'original_tracking_number' => 'ARCHIVED-1', 'title' => 'Historic memo', 'created_by' => $this->sender->id,
+            'created_at' => '2024-01-31 09:07:00', 'updated_at' => now()->addHours(2),
+        ]);
+        $unknown = $this->send();
+        DB::table('documents')->where('id', $unknown->id)->update(['priority' => 'Other']);
+
+        $this->actingAs($this->admin);
+        foreach (['priority_highest' => ['Urgent', 'High', 'Normal'], 'priority_lowest' => ['Normal', 'High', 'Urgent']] as $sort => $order) {
+            $expected = [...$groups[$order[0]], ...$groups[$order[1]], ...$groups[$order[2]], $historical, $unknown->id];
+            foreach ([1, 2] as $pageNumber) {
+                $this->get(route('documents.index', ['sort' => $sort, 'per_page' => 10, 'page' => $pageNumber]))
+                    ->assertOk()->assertViewHas('documents', fn ($page) => $page->total() === 14
+                        && $page->pluck('id')->all() === array_slice($expected, ($pageNumber - 1) * 10, 10));
+            }
+        }
+        $this->get(route('documents.index'))->assertOk()->assertSee('value="priority_highest" selected', false)
+            ->assertViewHas('documents', fn ($page) => $page->pluck('id')->all()
+                === [...$groups['Urgent'], ...$groups['High'], ...$groups['Normal'], $historical, $unknown->id]);
+        $this->get(route('documents.index', ['sort' => 'activity']))->assertOk()
+            ->assertSee('value="activity" selected', false)
+            ->assertViewHas('documents', fn ($page) => $page->first()->id === $historical);
+        $this->get(route('documents.index', ['priority' => 'Normal', 'sort' => 'priority_highest']))->assertOk()
+            ->assertViewHas('documents', fn ($page) => $page->pluck('id')->all() === $groups['Normal'])
+            ->assertDontSee('data-document-priority="Low"', false);
+        $previouslyLow = Document::findOrFail($groups['Low'][0]);
+        $this->get(route('documents.show', $previouslyLow))->assertOk()->assertSee('data-document-priority="Normal"', false);
+        $this->assertSame('Low', $previouslyLow->fresh()->priority);
+        $history = $this->get(route('documents.historical'))->assertOk()->assertSee('Historic memo')->assertSee('>Legacy</span>', false)
+            ->assertDontSee('data-document-priority=', false);
+        $html = new \DOMDocument;
+        $html->loadHTML($history->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($html);
+        $historyUrl = route('documents.historical');
+        $this->assertSame('1', $xpath->evaluate("normalize-space(//aside[@id='application-sidebar']//a[@href='$historyUrl']/span[last()])"));
+        $this->get(route('documents.historical', ['priority' => 'Normal']))->assertOk()->assertDontSee('Historic memo');
+        $this->get(route('documents.show', $historical))->assertOk()->assertSee('Not specified')->assertSee('Closed');
+        foreach (range(1, 8) as $index) {
+            $workflow->create($this->sender, $this->payload(['priority' => 'Urgent']));
+        }
+        $parameters = ['priority' => 'Urgent', 'sort' => 'priority_highest', 'per_page' => 10];
+        $this->get(route('documents.index', $parameters))->assertOk()
+            ->assertSee(route('documents.index', $parameters + ['page' => 2]));
+        $this->get(route('documents.index', $parameters + ['page' => 2]))->assertOk()
+            ->assertViewHas('documents', fn ($page) => $page->total() === 11 && $page->pluck('priority')->all() === ['Urgent']);
+    }
+
+    public function test_dashboard_counts_only_personally_actionable_urgent_documents_and_routing_retains_priority(): void
+    {
+        $workflow = app(DocumentWorkflow::class);
+        $urgent = $workflow->create($this->sender, $this->payload(['priority' => 'Urgent']));
+        $workflow->create($this->sender, $this->payload(['priority' => 'Urgent', 'recipient_id' => $this->next->id, 'department_id' => $this->origin->id]));
+        $this->send();
+        $this->actingAs($this->recipient)->get(route('dashboard'))->assertOk()
+            ->assertViewHas('urgentAwaitingAction', 1)->assertSee(route('documents.incoming', ['priority' => 'Urgent']));
+        $this->actingAs($this->admin)->get(route('admin.dashboard'))->assertOk()->assertViewHas('urgentAwaitingAction', 0);
+        $this->act($this->recipient, $urgent, 'receive')->assertSessionHasNoErrors();
+        $this->get(route('dashboard'))->assertOk()->assertViewHas('urgentAwaitingAction', 1);
+        $this->act($this->recipient, $urgent, 'forward', ['recipient_id' => $this->next->id, 'department_id' => $this->origin->id])->assertSessionHasNoErrors();
+        $this->get(route('dashboard'))->assertOk()->assertViewHas('urgentAwaitingAction', 0);
+        $this->actingAs($this->next)->get(route('dashboard'))->assertOk()->assertViewHas('urgentAwaitingAction', 2);
+        $this->act($this->next, $urgent, 'receive')->assertSessionHasNoErrors();
+        $this->act($this->next, $urgent, 'close')->assertSessionHasNoErrors();
+        $this->get(route('dashboard'))->assertOk()->assertViewHas('urgentAwaitingAction', 1);
+        $this->assertSame('Urgent', $urgent->fresh()->priority);
     }
 
     public function test_dashboard_and_sidebar_share_real_user_specific_counts(): void

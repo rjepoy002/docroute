@@ -12,6 +12,7 @@ use App\Services\LegacyMigrationReview;
 use App\Services\LegacyRecordLinks;
 use App\Support\DocumentDescriptionLinks;
 use App\Support\DocumentOverview;
+use App\Support\DocumentPriority;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -40,6 +41,8 @@ class DocumentController extends Controller
         'oldest' => ['created_at', 'asc'],
         'title_asc' => ['title', 'asc'],
         'title_desc' => ['title', 'desc'],
+        'priority_highest' => ['priority', 'desc'],
+        'priority_lowest' => ['priority', 'asc'],
     ];
 
     public function index(Request $request, string $folder = 'all'): View
@@ -66,6 +69,9 @@ class DocumentController extends Controller
         if (! empty($filters['status'])) {
             $query->withEffectiveStatus($filters['status']);
         }
+        if (! empty($filters['priority'])) {
+            $query->withPriority(DocumentPriority::from($filters['priority']));
+        }
         if (! empty($filters['department_id'])) {
             $code = Department::whereKey($filters['department_id'])->value('code');
             $query->where(fn ($query) => $query->whereHas('currentRoute', fn ($route) => $route->where('to_department_id', $filters['department_id']))
@@ -78,10 +84,14 @@ class DocumentController extends Controller
             $query->where('created_at', '<=', Carbon::parse($filters['to'], 'Asia/Manila')->endOfDay()->utc());
         }
 
-        $sort = $filters['sort'] ?? 'activity';
+        $sort = $filters['sort'] ?? 'priority_highest';
         $pageSize = (int) ($filters['per_page'] ?? 25);
         [$column, $direction] = self::SORTS[$sort];
-        $query->orderBy($column, $direction)->orderBy('id', $direction);
+        if ($column === 'priority') {
+            $query->orderByPriority($direction === 'desc');
+        } else {
+            $query->orderBy($column, $direction)->orderBy('id', $direction);
+        }
 
         $documents = $query->paginate($pageSize)->appends($filters);
         if ($documents->currentPage() > $documents->lastPage()) {
@@ -89,8 +99,6 @@ class DocumentController extends Controller
         }
         $user = $request->user();
         $documentCounts = app(DocumentOverview::class)->forUser($user);
-        $workspace = Document::visibleTo($user)->toBase()
-            ->selectRaw('COUNT(*) AS all_count, COUNT(legacy_document_id) AS historical_count')->first();
         $unseenIds = $folder === 'unseen' ? $documents->pluck('id')->all() : [];
         if ($folder !== 'unseen' && $documentCounts['unseen'] > 0 && $documents->isNotEmpty()) {
             $unseenIds = Document::queue($user, 'unseen')->whereKey($documents->pluck('id'))->pluck('id')->all();
@@ -98,7 +106,7 @@ class DocumentController extends Controller
 
         return view('documents.index', [
             'documents' => $documents, 'filters' => $filters, 'sort' => $sort, 'pageSize' => $pageSize,
-            'documentCounts' => $documentCounts, 'workspace' => $workspace, 'unseenIds' => array_fill_keys($unseenIds, true),
+            'documentCounts' => $documentCounts, 'unseenIds' => array_fill_keys($unseenIds, true),
             'departments' => Department::orderBy('name')->get(['id', 'code', 'name']), 'folder' => $folder,
         ]);
     }
@@ -107,6 +115,7 @@ class DocumentController extends Controller
     {
         return [
             'search' => ['nullable', 'string', 'max:100'], 'status' => ['nullable', 'in:pending,received,returned,closed,review'],
+            'priority' => ['nullable', Rule::enum(DocumentPriority::class)],
             'department_id' => ['nullable', 'integer', 'exists:departments,id'],
             'from' => ['nullable', 'date_format:Y-m-d'],
             'to' => array_merge(['nullable', 'date_format:Y-m-d'], filled($input['from'] ?? null) ? ['after_or_equal:from'] : []),

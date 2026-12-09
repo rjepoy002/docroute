@@ -7,6 +7,9 @@
     $secondary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50';
     $primary = 'inline-flex min-h-11 items-center justify-center rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60';
     $accept = implode(',', config('document-attachments.mime_types'));
+    $oldPriority = old('priority');
+    $selectedPriority = is_string($oldPriority) ? \App\Support\DocumentPriority::tryFrom($oldPriority) : null;
+    $selectedPriority ??= \App\Support\DocumentPriority::DEFAULT;
 @endphp
 <header class="mb-5">
     <h1 class="text-2xl font-bold">Create document</h1>
@@ -27,8 +30,8 @@
             </label>
             <label class="block text-sm font-medium">Priority
                 <select name="priority" class="{{ $field }}">
-                    @foreach(['Normal', 'High', 'Urgent'] as $priority)
-                        <option @selected(old('priority', 'Normal') === $priority)>{{ $priority }}</option>
+                    @foreach(\App\Support\DocumentPriority::cases() as $priority)
+                        <option value="{{ $priority->value }}" @selected($selectedPriority === $priority)>{{ $priority->value }}</option>
                     @endforeach
                 </select>
             </label>

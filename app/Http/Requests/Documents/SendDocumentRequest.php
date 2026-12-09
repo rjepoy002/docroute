@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Documents;
 
+use App\Support\DocumentPriority;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\Rule;
@@ -27,7 +28,7 @@ class SendDocumentRequest extends FormRequest
 
         if ($this->isMethod('post')) {
             $rules += [
-                'priority' => ['nullable', Rule::in(['Normal', 'High', 'Urgent'])],
+                'priority' => ['nullable', Rule::enum(DocumentPriority::class)],
                 'creation_token' => ['nullable', 'uuid'],
                 'attachment_count' => ['sometimes', 'integer', 'min:0', 'max:'.config('document-attachments.max_files')],
                 'attachments' => ['sometimes', 'array', 'list', 'max:'.config('document-attachments.max_files')],

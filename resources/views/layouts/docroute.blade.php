@@ -10,15 +10,15 @@
 </head>
 <body class="bg-slate-50 font-sans text-slate-800 antialiased">
 @php
-    $documentCounts = $documentCounts ?? app(\App\Support\DocumentOverview::class)->forUser(auth()->user());
+    $sidebarDocumentCounts = app(\App\Support\DocumentOverview::class)->sidebarCounts(auth()->user(), $documentCounts ?? null);
 @endphp
-<div x-data="{ sidebarOpen: false }" x-effect="document.body.style.overflow = sidebarOpen ? 'hidden' : ''" @keydown.escape.window="if (sidebarOpen) { sidebarOpen = false; $refs.menu.focus(); }" @resize.window="if (window.innerWidth >= 1024) sidebarOpen = false" class="min-h-screen">
+<div x-data="{ sidebarOpen: false, closeSidebar() { this.sidebarOpen = false; this.$nextTick(() => this.$refs.menu.focus()); } }" x-effect="document.body.style.overflow = sidebarOpen ? 'hidden' : ''" @keydown.escape.window="if (sidebarOpen) closeSidebar()" @resize.window="if (window.innerWidth >= 1024) sidebarOpen = false" class="min-h-screen">
     <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded focus:bg-white focus:p-3">Skip to content</a>
-    <div x-cloak x-show="sidebarOpen" x-transition.opacity @click="sidebarOpen = false" class="fixed inset-0 z-30 bg-slate-950/60 lg:hidden" aria-hidden="true"></div>
+    <div x-cloak x-show="sidebarOpen" x-transition.opacity @click="closeSidebar()" class="fixed inset-0 z-30 bg-slate-950/60 lg:hidden" aria-hidden="true"></div>
     <aside id="application-sidebar" :class="sidebarOpen ? 'flex' : 'hidden lg:flex'" class="fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] flex-col bg-slate-900 text-slate-300" @keydown.tab="if (sidebarOpen) { const items = [...$el.querySelectorAll('a[href], button')].filter(el => el.getClientRects().length); const first = items[0]; const last = items[items.length - 1]; if ($event.shiftKey && document.activeElement === first) { $event.preventDefault(); last.focus(); } else if (!$event.shiftKey && document.activeElement === last) { $event.preventDefault(); first.focus(); } }">
         <div class="flex h-24 shrink-0 items-center justify-between border-b border-white/10 px-6">
             <div><p class="text-xl font-bold tracking-widest text-white">PALECO</p><p class="mt-1 text-sm text-slate-400">DocRoute <span class="ml-1 rounded bg-blue-500/20 px-1.5 py-0.5 text-xs text-blue-300">v2</span></p></div>
-            <button type="button" @click="sidebarOpen = false; $refs.menu.focus()" class="rounded-lg p-3 text-white hover:bg-white/10 lg:hidden" aria-label="Close navigation"><x-docroute-icon name="close" /></button>
+            <button type="button" @click="closeSidebar()" class="rounded-lg p-3 text-white hover:bg-white/10 lg:hidden" aria-label="Close navigation"><x-docroute-icon name="close" /></button>
         </div>
         <nav class="flex-1 space-y-7 overflow-y-auto px-4 py-6" aria-label="Main navigation">
             <div>
@@ -38,7 +38,8 @@
                     <a href="{{ route('documents.'.$key) }}" @if($currentList || $originList) aria-current="{{ $currentList ? 'page' : 'location' }}" @endif
                         class="relative flex items-center gap-3 rounded-lg px-3 py-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-300 {{ $currentList || $originList ? 'bg-blue-500/15 font-semibold text-white' : 'text-slate-300 hover:bg-white/10' }}">
                         @if($currentList || $originList)<span aria-hidden="true" class="absolute bottom-2 left-0 top-2 w-0.5 rounded-full bg-blue-400"></span>@endif
-                        <x-docroute-icon :name="$key === 'historical' ? 'archive' : $key" /><span class="flex-1">{{ $label }}</span>@if(isset($documentCounts[$key]))<span class="rounded-md bg-white/10 px-2 py-0.5 text-xs tabular-nums">{{ $documentCounts[$key] }}</span>@endif
+                        <x-docroute-icon :name="$key === 'historical' ? 'archive' : $key" /><span class="flex-1">{{ $label }}</span>
+                        <span class="shrink-0 rounded-md bg-white/10 px-2 py-0.5 text-xs tabular-nums text-slate-200">{{ number_format($sidebarDocumentCounts[$key]) }}</span>
                     </a>
                 @endforeach
                 @if(auth()->user()->isAdmin())<p class="mt-2 px-3 text-xs text-slate-500">All Documents includes organization monitoring.</p>@endif

@@ -37,6 +37,7 @@ class DashboardController extends Controller
             'organizationDocuments' => $organizationDocuments,
             'historicalRouting' => $routing,
             'documentCounts' => $documents->forUser($request->user()),
+            'urgentAwaitingAction' => $documents->urgentAwaitingActionForUser($request->user()),
             'historicalCounts' => $documents->historicalForUser($request->user()),
             'recentDocuments' => $documents->recentForUser($request->user()),
         ]);

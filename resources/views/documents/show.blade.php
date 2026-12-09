@@ -31,7 +31,10 @@
             <p class="mt-1 text-sm text-slate-600">Created {{ $document->created_at->timezone('Asia/Manila')->format('M d, Y · g:i A') }} &middot; Manila</p>
         </div>
     </div>
-    <x-document-status :status="$status" />
+    <div class="flex flex-wrap items-center gap-2">
+        <x-document-status :status="$status" />
+        <x-document-priority :priority="$document->effectivePriority()" show-all />
+    </div>
 </header>
 
 <div class="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">

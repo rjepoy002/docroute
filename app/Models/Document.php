@@ -3,15 +3,19 @@
 namespace App\Models;
 
 use App\Services\LegacyRecordLinks;
+use App\Support\DocumentPriority;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Database\Query\Expression;
 
 class Document extends Model
 {
+    private const PRIORITY_SQL = 'LOWER(TRIM(documents.priority))';
+
     protected $fillable = ['document_number_id', 'tracking_number', 'title', 'description', 'created_by', 'current_route_id', 'document_type', 'priority', 'creation_token'];
 
     protected $hidden = ['creation_token'];
@@ -67,6 +71,35 @@ class Document extends Model
             'pending', 'received', 'returned', 'closed' => $state,
             default => $this->legacy_state,
         };
+    }
+
+    public function effectivePriority(): ?DocumentPriority
+    {
+        return $this->legacy_document_id === null ? DocumentPriority::fromStored($this->priority) : null;
+    }
+
+    public function scopeWithPriority(Builder $query, DocumentPriority $priority): Builder
+    {
+        return $query->whereNull('documents.legacy_document_id')
+            ->whereIn(new Expression(self::PRIORITY_SQL), $priority->storedValues());
+    }
+
+    public function scopeOrderByPriority(Builder $query, bool $highestFirst): Builder
+    {
+        // Imported rows inherit the column default, even though the source has no priority.
+        $rank = 'CASE WHEN documents.legacy_document_id IS NULL THEN CASE '.self::PRIORITY_SQL;
+        $bindings = [];
+        foreach (DocumentPriority::cases() as $priority) {
+            foreach ($priority->storedValues() as $value) {
+                $rank .= ' WHEN ? THEN ?';
+                $bindings[] = $value;
+                $bindings[] = $priority->rank();
+            }
+        }
+        $rank .= ' END END';
+
+        return $query->orderByRaw("COALESCE($rank, ?) ".($highestFirst ? 'DESC' : 'ASC'), [...$bindings, $highestFirst ? 0 : DocumentPriority::Urgent->rank() + 1])
+            ->orderByDesc('documents.updated_at')->orderByDesc('documents.id');
     }
 
     public function scopeWithEffectiveStatus(Builder $query, string $status): Builder

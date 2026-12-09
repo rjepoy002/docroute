@@ -7,6 +7,7 @@
     <section class="rounded-xl border border-slate-200 bg-white p-5">
         <p class="text-sm font-medium text-slate-600">{{ $document->id_track }} · Record #{{ $document->id }}</p>
         <h1 class="mt-2 break-words text-2xl font-bold">{{ $document->title }}</h1>
+        <div class="mt-2"><x-document-priority :priority="null" show-all /></div>
         <dl class="mt-5 grid gap-4 text-sm sm:grid-cols-2">
             <div><dt class="font-semibold">Author</dt><dd>{{ trim($document->author_name ?? '') ?: (trim(implode(' ', array_filter([$document->fname, $document->mname, $document->lname]))) ?: '#'.$document->author) }} · #{{ $document->author }} @if($document->designation) · {{ $document->designation }} @endif</dd></div>
             <div><dt class="font-semibold">Historical department</dt><dd>{{ $document->department ?? 'Unknown' }}</dd></div>

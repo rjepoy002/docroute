@@ -8,6 +8,7 @@ use App\Models\DocumentEvent;
 use App\Models\DocumentRoute;
 use App\Models\LegacyRoutingProjection;
 use App\Models\User;
+use App\Support\DocumentPriority;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -61,7 +62,7 @@ class DocumentWorkflow
                 $document = Document::create($number + [
                     'title' => $data['title'],
                     'description' => $data['description'] ?? null,
-                    'priority' => $data['priority'] ?? 'Normal',
+                    'priority' => $data['priority'] ?? DocumentPriority::DEFAULT->value,
                     'creation_token' => $token,
                     'created_by' => $sender->id,
                 ]);
