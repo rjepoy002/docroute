@@ -34,15 +34,6 @@ class DocumentOverview
         return Document::queue($user, 'incoming')->withPriority(DocumentPriority::Urgent)->count();
     }
 
-    public function sidebarCounts(User $user, ?array $queueCounts = null): array
-    {
-        $queueCounts ??= $this->forUser($user);
-        $workspace = Document::visibleTo($user)->toBase()
-            ->selectRaw('COUNT(*) AS all_count, COUNT(legacy_document_id) AS historical_count')->first();
-
-        return $queueCounts + ['index' => (int) $workspace->all_count, 'historical' => (int) $workspace->historical_count];
-    }
-
     public function historicalForUser(User $user): array
     {
         $history = Document::visibleTo($user)

@@ -14,6 +14,11 @@ use Illuminate\Database\Query\Expression;
 
 class Document extends Model
 {
+    public const REGISTRY_COLUMNS = [
+        'id', 'legacy_document_id', 'legacy_state', 'tracking_number', 'original_tracking_number',
+        'title', 'priority', 'created_by', 'current_route_id', 'created_at', 'updated_at',
+    ];
+
     private const PRIORITY_SQL = 'LOWER(TRIM(documents.priority))';
 
     protected $fillable = ['document_number_id', 'tracking_number', 'title', 'description', 'created_by', 'current_route_id', 'document_type', 'priority', 'creation_token'];
@@ -155,6 +160,22 @@ class Document extends Model
                 ->where(fn (Builder $state) => $state->whereNull('legacy_state')->orWhere('legacy_state', '!=', 'review'))
                 ->operationalParticipation($user))
             ->orWhere(fn (Builder $historical) => $historical->historicalParticipation($user))));
+    }
+
+    public function scopeRegistryVisibleTo(Builder $query, User $user): Builder
+    {
+        if ($user->isAdmin()) {
+            return $query;
+        }
+
+        return $query->where(fn (Builder $registry) => $registry
+            ->where(fn (Builder $shared) => $shared
+                ->where(fn (Builder $state) => $state->whereNull('legacy_state')->orWhere('legacy_state', '!=', 'review')
+                    ->orWhere(fn (Builder $resolved) => $resolved->whereNull('current_route_id')
+                        ->whereHas('routingProjection', fn (Builder $projection) => $projection
+                            ->whereIn('state', ['pending', 'received', 'returned', 'closed']))))
+                ->whereDoesntHave('routingProjection', fn (Builder $projection) => $projection->where('state', 'unresolved')))
+            ->orWhere(fn (Builder $workspace) => $workspace->visibleTo($user)));
     }
 
     public function scopeParticipatedBy(Builder $query, User $user): Builder

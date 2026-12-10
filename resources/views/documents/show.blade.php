@@ -7,7 +7,7 @@
     $legacy = $document->legacy_document_id !== null;
     $status = $document->effectiveStatus();
     $projectedActions = $association && $projection ? $projection->routingActions() : [];
-    $actions = array_filter(['decline', 'close', 'receive', 'forward'], fn ($action) =>
+    $actions = $registryOnly ? [] : array_filter(['decline', 'close', 'receive', 'forward'], fn ($action) =>
         $route ? auth()->user()->can($action, $document) : in_array($action, $projectedActions, true)
     );
     $hasActions = $actions !== [];
@@ -36,6 +36,10 @@
 <div class="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
     <div class="min-w-0 space-y-4">
         @include('documents.tracking-overview')
+        @if($registryOnly)
+            <p class="text-sm text-slate-600">Read-only tracking.</p>
+        @endif
+        @unless($registryOnly)
         <section class="rounded-xl border border-slate-200 bg-white p-4 sm:p-5" aria-labelledby="description-heading">
             <h2 id="description-heading" class="flex items-center gap-2 font-semibold text-slate-950"><x-docroute-icon class="h-4 w-4 text-blue-800" /> Description</h2>
             <p class="mt-3 whitespace-pre-wrap border-t border-slate-100 pt-3 text-sm leading-relaxed [overflow-wrap:anywhere]">{{ filled($document->description) ? $document->description : 'No description provided.' }}</p>
@@ -63,9 +67,12 @@
         @if($legacy && auth()->user()->isAdmin())
             <a class="inline-block text-sm font-medium text-blue-800 hover:underline" href="{{ route('admin.migration-review.show', $document) }}">Open Migration Review</a>
         @endif
+        @endunless
     </div>
     @include('documents.tracking-timeline')
 </div>
 
-@include('documents.routing-action-bar')
+@unless($registryOnly)
+    @include('documents.routing-action-bar')
+@endunless
 @endsection

@@ -60,6 +60,72 @@ class DocumentWorkflowTest extends TestCase
         return $this->actingAs($actor)->put(route('documents.'.$action, $document), array_replace(['route_id' => $document->fresh()->current_route_id], $extra));
     }
 
+    public function test_registry_expands_discovery_without_exposing_document_contents_or_personal_queues(): void
+    {
+        $document = app(DocumentWorkflow::class)->create($this->recipient, $this->payload([
+            'title' => 'Registry tracking fixture', 'description' => 'Private fixture description https://private.example/scan',
+            'department_id' => $this->origin->id, 'recipient_id' => $this->sender->id, 'remarks' => 'Private fixture remark',
+        ]));
+        $search = ['search' => $document->tracking_number];
+        $this->get(route('documents.index', $search))->assertRedirect(route('login'));
+        $this->get(route('documents.historical', $search))->assertRedirect(route('login'));
+
+        $this->actingAs($this->next)->get(route('documents.historical', $search))
+            ->assertRedirect(route('documents.index', $search));
+        foreach (['incoming', 'outgoing', 'pending'] as $category) {
+            $this->get(route('documents.'.$category, $search))->assertOk()
+                ->assertViewHas('documents', fn ($page) => $page->total() === 0)
+                ->assertDontSee($document->title)->assertDontSee($document->description);
+        }
+        $this->get(route('documents.index', $search))->assertOk()->assertSee($document->title)
+            ->assertSee('Search and track documents across PALECO.')
+            ->assertSee($this->destination->name)->assertSee($this->origin->name)
+            ->assertViewHas('documents', fn ($page) => $page->total() === 1)
+            ->assertDontSee('data-bulk-document', false);
+        foreach (['Private fixture description', 'Private fixture remark', 'private.example'] as $term) {
+            $this->get(route('documents.index', ['search' => $term]))->assertOk()
+                ->assertViewHas('documents', fn ($page) => $page->total() === 0);
+        }
+        $tracking = route('documents.show', ['document' => $document, 'return_to' => '/documents?search=Registry']);
+        $this->getJson($tracking)->assertOk()->assertViewHas('registryOnly', true)
+            ->assertSee($document->title)->assertSee($this->recipient->name)->assertSee($this->sender->name)
+            ->assertSee('Tracking history')->assertSee('href="/documents?search=Registry"', false)
+            ->assertDontSee('Private fixture description')->assertDontSee('Private fixture remark')
+            ->assertDontSee('private.example')->assertDontSee('Assignment seen')
+            ->assertDontSee('data-routing-open=', false)->assertDontSee('attachments-heading');
+        foreach (['receive', 'decline', 'forward', 'close'] as $action) {
+            $this->act($this->next, $document, $action, [
+                'reason' => 'Test authorization', 'department_id' => $this->origin->id, 'recipient_id' => $this->next->id,
+            ])->assertForbidden();
+        }
+        $this->assertFalse($this->next->fresh()->can('view', $document));
+        $this->actingAs($this->recipient)->get(route('documents.show', $document))->assertOk()
+            ->assertViewHas('registryOnly', false)->assertSee('Private fixture description')->assertSee('Private fixture remark');
+        $eventsBefore = $document->events()->pluck('event_type')->all();
+        $this->actingAs($this->admin)->get(route('documents.index', $search))->assertOk()
+            ->assertSee('Search and track documents across PALECO.')->assertSee($document->title)
+            ->assertViewHas('documents', fn ($page) => $page->total() === 1);
+        $this->get(route('documents.show', ['document' => $document, 'return_to' => '/documents']))
+            ->assertOk()->assertDontSee('data-routing-open=', false);
+        $this->assertNull($document->currentRoute->fresh()->seen_at);
+        $this->assertSame($eventsBefore, $document->events()->pluck('event_type')->all());
+    }
+
+    public function test_registry_requires_a_verified_active_account_with_a_completed_profile(): void
+    {
+        $document = $this->send();
+        foreach ([
+            ['email_verified_at' => null], ['profile_completed_at' => null],
+        ] as $attributes) {
+            $employee = User::factory()->create($attributes + ['department_id' => $this->origin->id]);
+            $this->actingAs($employee)->getJson(route('documents.index'))->assertForbidden();
+            $this->getJson(route('documents.show', $document))->assertForbidden();
+        }
+        $inactive = User::factory()->create(['is_active' => false, 'department_id' => $this->origin->id]);
+        $this->actingAs($inactive)->get(route('documents.index'))->assertRedirect(route('login'));
+        $this->actingAs($inactive)->get(route('documents.show', $document))->assertRedirect(route('login'));
+    }
+
     public function test_document_creation_records_initial_assignment_and_events_atomically(): void
     {
         $this->actingAs($this->sender)->post(route('documents.store'), $this->payload())->assertSessionHasNoErrors()->assertRedirect();
@@ -357,9 +423,10 @@ class DocumentWorkflowTest extends TestCase
         $this->get(route('documents.outgoing'))->assertDontSee($document->tracking_number);
         $this->actingAs($this->sender)->get(route('documents.outgoing'))->assertSee($document->tracking_number);
         $this->get(route('documents.incoming'))->assertDontSee($document->tracking_number);
-        $this->actingAs($this->next)->get(route('documents.show', $document))->assertForbidden();
-        $this->get(route('documents.index', ['search' => $document->tracking_number]))->assertViewHas('documents', fn ($page) => $page->total() === 0);
-        $this->get(route('documents.index', ['search' => $document->title]))->assertViewHas('documents', fn ($page) => $page->total() === 0);
+        $this->actingAs($this->next)->get(route('documents.show', $document))->assertOk()->assertViewHas('registryOnly', true);
+        $this->get(route('documents.index', ['search' => $document->tracking_number]))->assertViewHas('documents', fn ($page) => $page->total() === 1);
+        $this->get(route('documents.index', ['search' => $document->title]))->assertViewHas('documents', fn ($page) => $page->total() === 1);
+        $this->assertNull($document->currentRoute->fresh()->seen_at);
     }
 
     public function test_filters_pagination_and_recipient_selection_render_correctly(): void
@@ -403,7 +470,7 @@ class DocumentWorkflowTest extends TestCase
     {
         $this->send();
         $this->actingAs($this->recipient);
-        $counts = ['incoming' => 1, 'outgoing' => 0, 'pending' => 1, 'index' => 1, 'historical' => 0];
+        $counts = ['incoming' => 1, 'outgoing' => 0, 'pending' => 1, 'index' => null];
         foreach (array_keys($counts) as $category) {
             $response = $this->get(route('documents.'.$category))->assertOk();
             $html = new \DOMDocument;
@@ -411,13 +478,19 @@ class DocumentWorkflowTest extends TestCase
             $xpath = new \DOMXPath($html);
             $this->assertSame(0, $xpath->query('//*[@data-document-list]/nav')->length);
             $this->assertSame(1, $xpath->query('//*[@data-document-list]/header/following-sibling::*[1][self::form[@data-list-form]]')->length);
-            $unseenUrl = route('documents.unseen');
-            $this->assertSame(0, $xpath->query("//aside//a[@href='$unseenUrl']")->length);
+            foreach (['unseen', 'historical'] as $retiredCategory) {
+                $retiredUrl = route('documents.'.$retiredCategory);
+                $this->assertSame(0, $xpath->query("//aside//a[@href='$retiredUrl']")->length);
+            }
             foreach ($counts as $key => $count) {
                 $url = route('documents.'.$key);
                 $link = $xpath->query("//aside[@id='application-sidebar']//a[@href='$url']");
                 $this->assertSame(1, $link->length);
-                $label = $key === 'incoming' ? 'Unseen documents: '.$count : (string) $count;
+                $label = match ($key) {
+                    'incoming' => 'Unseen documents: '.$count,
+                    'index' => 'All Documents',
+                    default => (string) $count,
+                };
                 $this->assertSame($label, $xpath->evaluate('normalize-space(./span[last()])', $link->item(0)));
                 if ($key === 'incoming') {
                     $this->assertStringContainsString('font-semibold', $xpath->evaluate('string(./span[contains(@class,"flex-1")]/@class)', $link->item(0)));
@@ -507,7 +580,11 @@ class DocumentWorkflowTest extends TestCase
             $xpath = new \DOMXPath($html);
             $current = $xpath->query("//aside[@id='application-sidebar']//a[@aria-current='location']");
             $this->assertSame(1, $current->length);
-            $target = $category === 'unseen' ? 'incoming' : $category;
+            $target = match ($category) {
+                'unseen' => 'incoming',
+                'historical' => 'index',
+                default => $category,
+            };
             $this->assertSame(route('documents.'.$target), $current->item(0)->getAttribute('href'));
             $breadcrumb = $xpath->query("//nav[@aria-label='Breadcrumb']//a[@data-document-list-return]");
             $this->assertSame(route('documents.'.$target, $parameters, false), $breadcrumb->item(0)->getAttribute('href'));
@@ -700,7 +777,7 @@ class DocumentWorkflowTest extends TestCase
             ->assertSee(route('documents.incoming', ['sort' => 'priority_highest', 'per_page' => 10, 'search' => 'memorandum']));
         $this->get(route('documents.show', ['document' => $urgent, 'return_to' => $origin]))->assertOk()->assertSee($origin);
         $this->actingAs($this->next)->get(route('documents.index', $filters))->assertOk()
-            ->assertViewHas('documents', fn ($page) => $page->total() === 0);
+            ->assertViewHas('documents', fn ($page) => $page->pluck('id')->all() === [$urgent->id]);
         $this->act($this->next, $urgent, 'receive')->assertForbidden();
     }
 
@@ -756,14 +833,17 @@ class DocumentWorkflowTest extends TestCase
         $previouslyLow = Document::findOrFail($groups['Low'][0]);
         $this->get(route('documents.show', $previouslyLow))->assertOk()->assertSee('data-document-priority="Normal"', false);
         $this->assertSame('Low', $previouslyLow->fresh()->priority);
-        $history = $this->get(route('documents.historical'))->assertOk()->assertSee('Historic memo')->assertSee('>Legacy</span>', false)
-            ->assertDontSee('data-document-priority=', false);
+        $history = $this->get(route('documents.index', ['search' => 'Historic memo']))->assertOk()
+            ->assertSee('Historic memo')->assertSee('>Legacy</span>', false)->assertDontSee('data-document-priority=', false);
         $html = new \DOMDocument;
         $html->loadHTML($history->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
         $xpath = new \DOMXPath($html);
+        $sidebar = "//aside[@id='application-sidebar']";
         $historyUrl = route('documents.historical');
-        $this->assertSame('1', $xpath->evaluate("normalize-space(//aside[@id='application-sidebar']//a[@href='$historyUrl']/span[last()])"));
-        $this->get(route('documents.historical', ['priority' => 'Normal']))->assertOk()->assertDontSee('Historic memo');
+        $allUrl = route('documents.index');
+        $this->assertSame(0, $xpath->query("$sidebar//a[@href='$historyUrl']")->length);
+        $this->assertSame('All Documents', $xpath->evaluate("normalize-space($sidebar//a[@href='$allUrl'])"));
+        $this->get(route('documents.index', ['priority' => 'Normal']))->assertOk()->assertDontSee('Historic memo');
         $this->get(route('documents.show', $historical))->assertOk()->assertSee('Not specified')->assertSee('Closed');
         foreach (range(1, 8) as $index) {
             $workflow->create($this->sender, $this->payload(['priority' => 'Urgent']));

@@ -73,12 +73,12 @@
                 <td class="{{ $bulkIncoming ? 'col-span-4' : 'col-span-3' }} break-words md:px-3 md:py-3">
                     <span class="mr-1 font-medium text-slate-600 md:hidden">Holder</span>{{ $holder }}
                     @if($department)<span class="block text-xs text-slate-600">{{ $projection ? 'Snapshot '.$department : $department }}</span>@endif
-                    @if($projection?->linked_employee && ($projection->linked_employee !== $holder || $projection->employee_department !== $department))
+                    @if($folder !== 'all' && $projection?->linked_employee && ($projection->linked_employee !== $holder || $projection->employee_department !== $department))
                         <span class="block text-xs text-slate-600">{{ $projection->linked_employee }}@if($projection->employee_department) &middot; {{ $projection->employee_department }}@endif</span>
                     @endif
                 </td>
                 <td class="{{ $bulkIncoming ? 'col-span-4' : 'col-span-3' }} text-xs leading-5 text-slate-600 md:px-3 md:py-3">
-                    @if($route)<span class="block">Sent {{ $route->sent_at->timezone('Asia/Manila')->format('M d, Y g:i A') }}</span>@endif
+                    @if($route && $folder !== 'all')<span class="block">Sent {{ $route->sent_at->timezone('Asia/Manila')->format('M d, Y g:i A') }}</span>@endif
                     <span class="block">Created {{ $document->created_at->timezone('Asia/Manila')->format('M d, Y') }}</span>
                     <span class="block">Activity {{ $document->updated_at->timezone('Asia/Manila')->format('M d, Y g:i A') }}</span>
                 </td>

@@ -3,7 +3,6 @@
     $category = $folder === 'all' ? 'index' : $folder;
     $heading = match ($category) {
         'index' => 'All Documents',
-        'historical' => 'Historical Records',
         default => ucfirst($category).' Documents',
     };
     $listUrl = route('documents.'.$category);
@@ -16,8 +15,8 @@
 <div data-document-list data-viewer="{{ auth()->id() }}" class="min-w-0">
     <header class="mb-4 flex flex-wrap items-center justify-between gap-4">
         <div class="flex min-w-0 items-center gap-3">
-            <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><x-docroute-icon :name="$folder === 'historical' ? 'archive' : $category" /></span>
-            <div><h1 class="text-2xl font-bold tracking-tight text-slate-950">{{ $heading }}</h1><p class="mt-1 text-sm text-slate-600">{{ $folder === 'all' && auth()->user()->isAdmin() ? 'Monitor documents across the organization.' : 'Documents within your authorized workspace.' }}</p></div>
+            <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><x-docroute-icon :name="$category" /></span>
+            <div><h1 class="text-2xl font-bold tracking-tight text-slate-950">{{ $heading }}</h1><p class="mt-1 text-sm text-slate-600">{{ $folder === 'all' ? 'Search and track documents across PALECO.' : 'Documents within your authorized workspace.' }}</p></div>
         </div>
     </header>
 

@@ -288,6 +288,8 @@ class LegacyRoutingContinuationTest extends TestCase
         $this->assertSame('continued', $receive->fresh()->legacy_state);
         $this->assertSame($sender->id, $receive->fresh()->currentRoute->to_user_id);
         $this->assertSame('Route both copies', $receive->events()->where('event_type', 'forwarded')->sole()->remarks);
+        $this->get(route('documents.index'))->assertOk()
+            ->assertViewHas('documents', fn ($page) => $page->where('legacy_document_id', $receive->legacy_document_id)->count() === 1);
 
         $forwardedRoute = $native->fresh()->currentRoute;
         app(DocumentWorkflow::class)->transition($sender, $native, 'receive', ['route_id' => $forwardedRoute->id]);
@@ -349,13 +351,13 @@ class LegacyRoutingContinuationTest extends TestCase
         $this->link($employee, 2);
         $response = $this->actingAs($employee)->get(route('documents.show', [
             'document' => $document, 'return_to' => '/documents/historical?search=Sample',
-        ]))->assertOk()->assertViewHas('documentOrigin', 'historical')
-            ->assertViewHas('returnTo', '/documents/historical?search=Sample')
+        ]))->assertOk()->assertViewHas('documentOrigin', 'index')
+            ->assertViewHas('returnTo', '/documents?search=Sample')
             ->assertSee('data-routing-open="routing-receive"', false);
         $html = new \DOMDocument;
         $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
         $xpath = new \DOMXPath($html);
-        $this->assertSame(1, $xpath->query("//nav[@aria-label='Breadcrumb']//a[@data-document-list-return and @href='/documents/historical?search=Sample']")->length);
+        $this->assertSame(1, $xpath->query("//nav[@aria-label='Breadcrumb']//a[@data-document-list-return and @href='/documents?search=Sample']")->length);
         $events = "//*[@id='tracking-history']//*[@data-tracking-event]";
         $this->assertSame(0, $xpath->query("$events//span[contains(@class,'ring-inset')]")->length);
         $this->assertSame(['Pending', 'Received', 'Pending', 'Received', 'Pending'], array_map(
@@ -367,6 +369,47 @@ class LegacyRoutingContinuationTest extends TestCase
         $this->assertSame(0, $xpath->query("$events//*[self::button or self::details or @popover or contains(text(),'#101') or contains(text(),'Legacy')]")->length);
         $this->assertDatabaseHas('legacy_document_logs', ['id' => 101, 'sender' => 1, 'receiver' => 2]);
         $this->assertSame(1, $xpath->query("//*[@id='tracking-history']//*[@data-tracking-date]")->length);
+    }
+
+    public function test_registry_shares_resolved_history_without_legacy_account_ownership_or_raw_archive_fields(): void
+    {
+        $document = $this->archive(1, [['Pending', 1, 2], ['Received', 1, 2]]);
+        $restricted = $this->archive(2, []);
+        DB::table('legacy_document_logs')->where('id', 101)->update(['remarks' => 'Private historical remark']);
+        $document->update(['description' => 'Private historical description https://private.example/file']);
+        $this->publish();
+        $document->routingProjection()->update(['delivered_at' => now()]);
+        $snapshot = DB::table('legacy_document_logs')->orderBy('id')->get()->all();
+
+        $outsider = $this->employee();
+        $holder = $this->employee();
+        $association = $this->link($holder, 2);
+        $this->actingAs($outsider)->get(route('documents.index'))->assertOk()
+            ->assertSee($document->tracking_number)->assertDontSee($restricted->tracking_number)
+            ->assertViewHas('documents', fn ($page) => $page->total() === 1);
+        $this->get(route('documents.show', $restricted))->assertForbidden();
+        $this->getJson(route('documents.show', $document))->assertOk()->assertViewHas('registryOnly', true)
+            ->assertSee('Historic 1')->assertSee('Historic 2')->assertSee('OLD')
+            ->assertSee('Pending')->assertSee('Received')
+            ->assertDontSee('Private historical remark')->assertDontSee('Private historical description')
+            ->assertDontSee('private.example')->assertDontSee('Current linked employee')
+            ->assertDontSee('Legacy reference')->assertDontSee('Assignment seen');
+        $this->assertNull($document->routingProjection()->sole()->seen_at);
+        $this->assertSame(0, $document->events()->count());
+
+        $forward = [
+            'version' => 1, 'association_id' => $association,
+            'department_id' => $this->department->id, 'recipient_id' => $holder->id, 'remarks' => 'Private continued remark',
+        ];
+        $action = route('documents.historical.action', [$document, 'forward']);
+        $this->putJson($action, $forward)->assertForbidden();
+        $this->actingAs($holder)->put($action, $forward)->assertRedirect();
+        $this->actingAs($outsider)->get(route('documents.index'))->assertOk()
+            ->assertViewHas('documents', fn ($page) => $page->pluck('id')->all() === [$document->id]);
+        $this->get(route('documents.show', $document))->assertOk()
+            ->assertSee('Forwarded')->assertDontSee('Private continued remark');
+        $this->assertNull($document->fresh()->currentRoute->seen_at);
+        $this->assertEquals($snapshot, DB::table('legacy_document_logs')->orderBy('id')->get()->all());
     }
 
     public function test_tracking_groups_manila_dates_and_keeps_incomplete_events_without_inventing_time(): void

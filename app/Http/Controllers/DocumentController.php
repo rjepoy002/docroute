@@ -15,6 +15,7 @@ use App\Services\LegacyRecordLinks;
 use App\Support\DocumentDescriptionLinks;
 use App\Support\DocumentOverview;
 use App\Support\DocumentPriority;
+use Illuminate\Support\Arr;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -33,7 +34,6 @@ class DocumentController extends Controller
         'outgoing' => 'Outgoing',
         'pending' => 'Pending',
         'index' => 'All Documents',
-        'historical' => 'Historical Records',
     ];
 
     private const SORTS = [
@@ -50,16 +50,17 @@ class DocumentController extends Controller
 
     public function index(Request $request, BulkDocumentRouting $bulk, string $folder = 'all'): View|RedirectResponse
     {
-        Gate::authorize('viewAny', Document::class);
+        $registry = $folder === 'all';
+        Gate::authorize($registry ? 'discoverRegistry' : 'viewAny', Document::class);
         $incoming = $folder === 'incoming';
         $user = $request->user();
         $filters = $request->validate($this->listRules($request->query(), $incoming));
         $query = Document::query()->with(['creator.department', 'currentRoute.sender', 'currentRoute.recipient', 'currentRoute.fromDepartment', 'currentRoute.toDepartment',
             'routingProjection' => fn ($projection) => $projection->withHolder()]);
-        if (in_array($folder, ['incoming', 'outgoing', 'pending'], true)) {
-            $query->queue($user, $folder);
+        if ($registry) {
+            $query->registryVisibleTo($user)->select(Document::REGISTRY_COLUMNS);
         } else {
-            $query->visibleTo($user)->when($folder === 'historical', fn ($archive) => $archive->whereNotNull('legacy_document_id'));
+            $query->queue($user, $folder);
         }
         if (! empty($filters['search'])) {
             $term = '%'.$filters['search'].'%';
@@ -134,12 +135,23 @@ class DocumentController extends Controller
         ]);
     }
 
+    public function redirectHistorical(Request $request): RedirectResponse
+    {
+        return $this->redirectList($request, 'index');
+    }
+
     public function redirectUnseen(Request $request): RedirectResponse
     {
-        Gate::authorize('viewAny', Document::class);
-        $validator = Validator::make($request->query(), $this->listRules($request->query(), incoming: true) + ['page' => ['nullable', 'integer', 'min:1']]);
+        return $this->redirectList($request, 'incoming');
+    }
 
-        return to_route('documents.incoming', $validator->fails() ? [] : $validator->validated());
+    private function redirectList(Request $request, string $category): RedirectResponse
+    {
+        Gate::authorize('viewAny', Document::class);
+        $input = $request->query();
+        $validator = Validator::make($input, $this->listRules($input, $category === 'incoming') + ['page' => ['nullable', 'integer', 'min:1']]);
+
+        return to_route('documents.'.$category, $validator->fails() ? [] : $validator->validated());
     }
 
     private function listRules(array $input, bool $incoming): array
@@ -187,32 +199,59 @@ class DocumentController extends Controller
 
     public function show(Request $request, Document $document, DocumentWorkflow $workflow, LegacyMigrationReview $legacy): View
     {
-        $document = $workflow->view($request->user(), $document);
-        $document->load(['creator.department', 'currentRoute.sender', 'currentRoute.recipient', 'currentRoute.fromDepartment', 'currentRoute.toDepartment', 'events', 'attachments',
+        $registryOnly = Gate::denies('view', $document);
+        if ($registryOnly) {
+            Gate::authorize('trackInRegistry', $document);
+            $document = Document::registryVisibleTo($request->user())->findOrFail($document->id, Document::REGISTRY_COLUMNS);
+        } else {
+            $document = $workflow->view($request->user(), $document);
+            $document->load('events', 'attachments');
+        }
+        $document->load(['creator.department', 'currentRoute.sender', 'currentRoute.recipient', 'currentRoute.fromDepartment', 'currentRoute.toDepartment',
             'routingProjection' => fn ($projection) => $projection->withHolder()]);
 
-        $timeline = $document->events->map(fn ($event) => ['date' => $event->created_at, 'event' => $event]);
+        $timeline = $registryOnly
+            ? $document->events()->whereIn('event_type', ['created', 'sent', 'received', 'declined', 'returned', 'forwarded', 'closed'])
+                ->get(['event_type', 'context', 'created_at'])
+                ->map(function ($event) {
+                    $event->context = Arr::only($event->context ?? [], ['sender', 'recipient', 'from_department', 'to_department']);
+
+                    return ['date' => $event->created_at, 'event' => $event];
+                })
+            : $document->events->map(fn ($event) => ['date' => $event->created_at, 'event' => $event]);
         $archive = null;
         if ($document->legacy_document_id !== null) {
             $archive = DB::table('legacy_documents as d')->join('legacy_users as u', 'u.id', '=', 'd.author')
-                ->where('d.id', $document->legacy_document_id)->first(['d.status', 'u.department']);
-            $timeline = $legacy->history($document)->get()->map(fn ($log) => ['date' => $this->legacyTimelineDate($log->date), 'log' => $log])
+                ->where('d.id', $document->legacy_document_id)->first(['d.status', 'u.department', 'u.fname', 'u.lname']);
+            $logs = $legacy->history($document);
+            if ($registryOnly) {
+                $logs->select('l.date', 'l.status', 's.fname as sender_first', 's.lname as sender_last',
+                    'r.fname as receiver_first', 'r.lname as receiver_last', 's.department as from_department',
+                    'r.department as to_department')
+                    ->whereIn(DB::raw('LOWER(TRIM(l.status))'), ['pending', 'sent', 'received', 'declined', 'returned', 'forwarded', 'closed']);
+            }
+            $timeline = $logs->get()->map(fn ($log) => ['date' => $this->legacyTimelineDate($log->date), 'log' => $log])
                 ->concat($timeline)->sortBy(fn ($entry) => $entry['date']?->timestamp ?? PHP_INT_MAX);
         }
 
-        $association = $document->current_route_id === null && $document->routingProjection?->holder_id
+        $association = ! $registryOnly && $document->current_route_id === null && $document->routingProjection?->holder_id
             ? LegacyRecordLinks::routingAssociation($request->user())->where('a.legacy_user_id', $document->routingProjection->holder_id)->value('a.id')
             : null;
 
         $return = $this->listReturn($request);
+        if ($registryOnly && ($return['category'] ?? null) !== 'index') {
+            $return = null;
+        }
         $returnTo = $return['context'] ?? route('documents.index');
         $documentOrigin = $return['category'] ?? 'index';
         $originLabel = self::LIST_ROUTES[$documentOrigin];
         $returnContext = $return ? ['return_to' => $returnTo] : [];
-        $links = DocumentDescriptionLinks::from($document->description);
+        $links = $registryOnly ? [] : DocumentDescriptionLinks::from($document->description);
+        $canForward = ! $registryOnly && (Gate::allows('forward', $document)
+            || ($association && in_array($document->effectiveStatus(), ['received', 'returned'], true)));
 
-        return view('documents.show', compact('document', 'timeline', 'archive', 'association', 'returnTo', 'documentOrigin', 'originLabel', 'returnContext', 'links')
-            + (Gate::allows('forward', $document) || ($association && in_array($document->effectiveStatus(), ['received', 'returned'], true)) ? $this->destinations() : []));
+        return view('documents.show', compact('document', 'timeline', 'archive', 'association', 'returnTo', 'documentOrigin', 'originLabel', 'returnContext', 'links', 'registryOnly')
+            + ($canForward ? $this->destinations() : []));
     }
 
     private function legacyTimelineDate(?string $date): ?Carbon
@@ -310,11 +349,15 @@ class DocumentController extends Controller
         if ($parts === false || isset($parts['fragment'])) {
             return null;
         }
-        foreach ([...array_keys(self::LIST_ROUTES), 'unseen'] as $name) {
+        foreach ([...array_keys(self::LIST_ROUTES), 'unseen', 'historical'] as $name) {
             if (($parts['path'] ?? null) !== parse_url(route('documents.'.$name), PHP_URL_PATH)) {
                 continue;
             }
-            $name = $name === 'unseen' ? 'incoming' : $name;
+            $name = match ($name) {
+                'unseen' => 'incoming',
+                'historical' => 'index',
+                default => $name,
+            };
             parse_str($parts['query'] ?? '', $input);
             $rules = $this->listRules($input, $name === 'incoming') + ['page' => ['nullable', 'integer', 'min:1']];
             $validator = Validator::make($input, $rules);

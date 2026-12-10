@@ -12,6 +12,17 @@ class DocumentPolicy
         return $user->is_active;
     }
 
+    public function discoverRegistry(User $user): bool
+    {
+        return $user->is_active && $user->hasVerifiedEmail() && $user->hasCompleteProfile();
+    }
+
+    public function trackInRegistry(User $user, Document $document): bool
+    {
+        return $this->discoverRegistry($user)
+            && Document::registryVisibleTo($user)->whereKey($document->id)->exists();
+    }
+
     public function create(User $user): bool
     {
         return $user->is_active && $user->department?->is_active;

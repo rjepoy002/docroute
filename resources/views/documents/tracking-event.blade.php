@@ -19,7 +19,9 @@
     $sender = $log ? trim(($log->sender_first ?? '').' '.($log->sender_last ?? '')) : ($context['sender'] ?? '');
     $recipient = $log ? trim(($log->receiver_first ?? '').' '.($log->receiver_last ?? '')) : ($context['recipient'] ?? '');
     $receivedBy = $kind === 'received' ? ($log ? $recipient : (filled($context['actor'] ?? null) ? $context['actor'] : $recipient)) : null;
-    $remarks = $log?->remarks ?? $event?->remarks;
+    $remarks = $registryOnly ? null : ($log?->remarks ?? $event?->remarks);
+    $fromDepartment = $registryOnly ? ($log?->from_department ?? $context['from_department'] ?? null) : null;
+    $toDepartment = $registryOnly ? ($log?->to_department ?? $context['to_department'] ?? null) : null;
     $transfer = filled($sender) && filled($recipient)
         && (in_array($kind, ['pending', 'sent', 'forwarded', 'returned'], true) || ($log && $kind === 'declined'));
 @endphp
@@ -38,6 +40,11 @@
             @if(filled($sender))<span class="min-w-0 font-medium"><span class="sr-only">Sender </span>{{ $sender }}</span>@endif
             @if($transfer)<x-docroute-icon name="arrow-right" data-tracking-transfer class="h-3.5 w-3.5 text-slate-500" />@endif
             @if(filled($recipient) && ($transfer || $recipient !== $sender))<span class="min-w-0 font-medium"><span class="sr-only">Recipient </span>{{ $recipient }}</span>@endif
+        </p>
+    @endif
+    @if(filled($fromDepartment) || filled($toDepartment))
+        <p class="mt-0.5 text-xs text-slate-600 [overflow-wrap:anywhere]">
+            {{ implode(' ? ', array_filter([$fromDepartment, $toDepartment], 'filled')) }}
         </p>
     @endif
     @if(filled($remarks))

@@ -69,10 +69,14 @@ class DocumentAttachmentTest extends TestCase
         $this->assertSame('High', $document->priority);
         $this->assertNull($document->document_type);
         Storage::disk('local')->assertExists($attachment->storage_path);
+        $this->actingAs($this->outsider)->get(route('documents.show', $document))->assertOk()
+            ->assertViewHas('registryOnly', true)->assertDontSee($attachment->original_filename)
+            ->assertDontSee(route('documents.attachments.preview', [$document, $attachment]), false);
         $this->assertCount(1, Storage::disk('local')->allFiles());
         foreach (['preview', 'download'] as $action) {
             $url = route('documents.attachments.'.$action, [$document, $attachment]);
             $this->actingAs($this->outsider)->get($url)->assertForbidden();
+            $this->getJson($url)->assertForbidden()->assertDontSee($attachment->original_filename);
             $this->actingAs($this->recipient)->get($url)->assertOk()->assertHeader('Content-Type', 'application/pdf')->assertHeader('X-Content-Type-Options', 'nosniff');
         }
         $this->assertNull($document->currentRoute->fresh()->seen_at);

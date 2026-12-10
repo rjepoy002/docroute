@@ -55,7 +55,7 @@ class GoogleOnboardingTest extends TestCase
         $this->assertDatabaseHas('documents', ['id' => $ids[0], 'created_by' => $historical->id, 'current_route_id' => null]);
         $this->get('/dashboard')->assertOk()->assertViewHas('documentCounts',
             ['incoming' => 1, 'outgoing' => 1, 'pending' => 1, 'unseen' => 1, 'completed' => 0]);
-        $this->get('/documents/historical')->assertOk()->assertSee('Historical record 91')->assertSee('Historical record 92');
+        $this->get(route('documents.index'))->assertOk()->assertSee('Historical record 91')->assertSee('Historical record 92');
         $this->assertFalse(LegacyRecordLinks::routingAssociation($employee)->exists());
         $this->put(route('documents.historical.action', [$ids[0], 'receive']), [
             'association_id' => DB::table('legacy_record_associations')->where('user_id', $employee->id)->value('id'),
@@ -215,7 +215,7 @@ class GoogleOnboardingTest extends TestCase
             ->assertSessionHas('legacy_link_feedback', 'Previous records successfully unlinked.');
         $this->assertAuthenticatedAs($employee);
         $this->assertSame($before, $employee->fresh()->getAttributes());
-        $this->get('/documents/'.$historical)->assertForbidden();
+        $this->get('/documents/'.$historical)->assertOk()->assertViewHas('registryOnly', true);
         $this->get('/documents/'.$review)->assertForbidden();
         $this->get('/documents/'.$native->id)->assertOk()->assertSee('Employee native document');
         $this->get('/documents/'.$independent->id)->assertOk()->assertSee('Historical record 43');
@@ -265,8 +265,8 @@ class GoogleOnboardingTest extends TestCase
             'linked_at' => now(), 'evidence' => 'Independent employee ownership',
         ]);
 
-        $this->actingAs($employee)->get('/documents/historical')->assertOk()
-            ->assertSee('Historical Records')->assertSee('Historical record 61')->assertSee('Historical record 62')
+        $this->actingAs($employee)->get(route('documents.index'))->assertOk()
+            ->assertSee('All Documents')->assertSee('Historical record 61')->assertSee('Historical record 62')
             ->assertSee('Historical record 64')->assertDontSee('Historical record 63');
         $this->get('/documents?search=fixture-61&status=review')->assertOk()->assertSee('Historical record 61');
         $this->get("/documents/$sent")->assertOk()->assertSee('Archived sender evidence')->assertSee('read-only');
@@ -292,7 +292,7 @@ class GoogleOnboardingTest extends TestCase
         $this->assertDatabaseCount('document_events', 0);
 
         $this->post('/profile/previous-records/unlink', ['unlink_confirmation' => 'UNLINK'])->assertSessionHasNoErrors();
-        $this->get('/documents/historical')->assertOk()->assertDontSee('Historical record 61');
+        $this->get(route('documents.index'))->assertOk()->assertDontSee('Historical record 61');
         $this->get("/documents/$sent")->assertForbidden();
         $this->get('/dashboard')->assertOk()->assertViewHas('historicalCounts', [
             'historical' => 0, 'historical_open' => 0, 'historical_closed' => 0,
@@ -338,7 +338,7 @@ class GoogleOnboardingTest extends TestCase
             'remarks' => 'Unresolved historical transaction',
         ]);
 
-        $this->actingAs($employee)->get('/documents/historical')->assertOk()
+        $this->actingAs($employee)->get(route('documents.index'))->assertOk()
             ->assertViewHas('documents', fn ($documents) => $documents->total() === 292);
         $this->get('/dashboard')->assertOk()->assertViewHas('historicalCounts', [
             'historical' => 292, 'historical_open' => 270, 'historical_closed' => 22,
@@ -353,7 +353,8 @@ class GoogleOnboardingTest extends TestCase
         $this->get('/documents/'.$details[8])->assertForbidden();
 
         $this->actingAs($unrelated)->get('/documents/'.$details[8])->assertForbidden();
-        $this->get('/documents/historical')->assertOk()->assertViewHas('documents', fn ($documents) => $documents->total() === 0);
+        $this->get(route('documents.index', ['status' => 'review']))->assertOk()
+            ->assertViewHas('documents', fn ($documents) => $documents->total() === 0);
     }
 
     public function test_personal_gmail_registration_requires_unexpired_proof_but_no_roster(): void
@@ -559,8 +560,8 @@ class GoogleOnboardingTest extends TestCase
         $this->assertDatabaseHas('users', ['id' => $holder->id, 'google_id' => 'switch-holder', 'email' => $holder->email,
             'first_name' => 'Clyde', 'last_name' => 'Drilon', 'middle_initial' => 'G', 'designation' => 'HR Specialist', 'department_id' => $current->id]);
         $this->get('/documents/'.$document)->assertOk();
-        $this->get('/documents/'.$previousDocument)->assertForbidden();
-        $this->get('/documents/historical')->assertOk()->assertDontSee('Historical record 91')->assertSee('Historical record 92');
+        $this->get('/documents/'.$previousDocument)->assertOk()->assertViewHas('registryOnly', true);
+        $this->get(route('documents.index'))->assertOk()->assertSee('Historical record 91')->assertSee('Historical record 92');
 
         $links = app(LegacyRecordLinks::class);
         $identity = ['user_id' => $requester->id, 'email' => $requester->email, 'subject' => $requester->google_id];

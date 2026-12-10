@@ -27,9 +27,10 @@ Route::get('/dashboard', App\Http\Controllers\DashboardController::class)
 
 Route::middleware(['auth', 'verified', 'active', 'profile.complete', 'cache.headers:private;no_store'])->prefix('documents')->name('documents.')->group(function () {
     Route::get('/', [DocumentController::class, 'index'])->name('index');
-    foreach (['incoming', 'outgoing', 'pending', 'historical'] as $folder) {
+    foreach (['incoming', 'outgoing', 'pending'] as $folder) {
         Route::get($folder, [DocumentController::class, 'index'])->defaults('folder', $folder)->name($folder);
     }
+    Route::get('historical', [DocumentController::class, 'redirectHistorical'])->name('historical');
     Route::get('unseen', [DocumentController::class, 'redirectUnseen'])->name('unseen');
     Route::get('create', [DocumentController::class, 'create'])->name('create');
     Route::post('/', [DocumentController::class, 'store'])->name('store');

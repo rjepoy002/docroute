@@ -172,7 +172,7 @@ class DeploymentBasePathTest extends TestCase
     }
 
     #[DataProvider('deployments')]
-    public function test_historical_list_links_retain_the_mounted_route(string $host, string $base): void
+    public function test_historical_redirect_and_tracking_links_retain_the_mounted_route(string $host, string $base): void
     {
         $admin = User::factory()->create(['role' => 'admin']);
         DB::table('legacy_users')->insert([
@@ -188,9 +188,19 @@ class DeploymentBasePathTest extends TestCase
             'title' => 'Historical memo', 'created_by' => $admin->id, 'created_at' => now(), 'updated_at' => now(),
         ]);
         $this->actingAs($admin);
-        $context = $base.'/documents/historical';
+        $parameters = '?search=Historical&status=closed&sort=oldest&per_page=10&page=1';
+        $context = $base.'/documents'.$parameters;
         $tracking = '/documents/'.$id.'?return_to='.rawurlencode($context);
-        $this->mounted($host, $base, 'GET', '/documents/historical')->assertOk()->assertSee($host.$base.$tracking);
-        $this->mounted($host, $base, 'GET', $tracking)->assertOk()->assertSee('href="'.$context.'"', false);
+        $this->mounted($host, $base, 'GET', '/documents/historical'.$parameters.'&return_to=//outside.example')
+            ->assertRedirect($host.$context);
+        $this->mounted($host, $base, 'GET', '/documents/historical?sort=unseen_first')
+            ->assertRedirect($host.$base.'/documents');
+        $this->mounted($host, $base, 'GET', '/documents'.$parameters)->assertOk()->assertSee($host.$base.$tracking);
+        $bookmarkedTracking = '/documents/'.$id.'?return_to='.rawurlencode($base.'/documents/historical'.$parameters);
+        $this->mounted($host, $base, 'GET', $bookmarkedTracking)->assertOk()->assertSee('href="'.e($context).'"', false);
+        $this->actingAs(User::factory()->create());
+        $this->mounted($host, $base, 'GET', '/documents'.$parameters)->assertOk()->assertSee($host.$base.$tracking);
+        $this->mounted($host, $base, 'GET', $bookmarkedTracking)->assertOk()
+            ->assertViewHas('registryOnly', true)->assertSee('href="'.e($context).'"', false);
     }
 }

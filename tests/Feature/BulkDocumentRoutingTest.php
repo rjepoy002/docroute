@@ -60,7 +60,7 @@ class BulkDocumentRoutingTest extends TestCase
             ->assertOk()->assertSee($this->token($offPage));
         $this->assertNull($offPage->currentRoute->fresh()->seen_at);
 
-        foreach (['index', 'incoming', 'outgoing', 'pending', 'historical'] as $folder) {
+        foreach (['index', 'incoming', 'outgoing', 'pending'] as $folder) {
             $response = $this->get(route('documents.'.$folder))->assertOk();
             $this->assertSame(1, substr_count($response->getContent(), 'href="'.route('documents.create').'"'));
             if ($folder !== 'incoming') {
