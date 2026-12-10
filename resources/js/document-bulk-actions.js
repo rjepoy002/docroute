@@ -1,3 +1,6 @@
+import { initRecipientPicker } from './recipient-picker';
+import { rememberListReturn } from './document-list';
+
 const controls = document.querySelector('[data-bulk-controls]');
 
 if (controls) {
@@ -10,7 +13,9 @@ if (controls) {
     const buttons = [...controls.querySelectorAll('[data-bulk-action]')];
     const dialog = controls.querySelector('[data-bulk-dialog]');
     const form = dialog.querySelector('form');
-    const reason = form.elements.reason;
+    const { reason, remarks, department_id: department, recipient_id: recipient } = form.elements;
+    const destination = form.querySelector('[data-bulk-destination]');
+    initRecipientPicker(form);
     const confirm = form.querySelector('[data-bulk-confirm]');
     const cancel = form.querySelector('[data-bulk-cancel]');
     const idle = form.querySelector('[data-bulk-confirm-label]');
@@ -27,23 +32,24 @@ if (controls) {
     function updateSelection() {
         const selection = selected();
         const amount = selection.length;
-        let message = '';
         for (const box of boxes) {
             box.closest('[data-document-row]').dataset.bulkSelected = String(box.checked);
         }
         for (const checkbox of selectAll) {
-            checkbox.checked = amount === boxes.length;
+            checkbox.checked = amount > 0 && amount === boxes.length;
             checkbox.indeterminate = amount > 0 && amount < boxes.length;
         }
+        const common = buttons.filter(button => amount > 0 && selection.every(box => allows(box, button.dataset.bulkAction)));
         for (const button of buttons) {
-            const action = button.dataset.bulkAction;
-            const unavailable = selection.some(box => !allows(box, action));
-            button.disabled = amount === 0 || amount > limit || unavailable;
-            if (unavailable) {
-                message += ` Some selected documents cannot be ${action === 'receive' ? 'received' : 'declined'}.`;
-            }
+            button.closest('[data-bulk-action-option]').hidden = !common.includes(button);
+            button.disabled = amount > limit || !common.includes(button);
         }
-        if (amount > limit) message = `Select at most ${limit} documents to process at once.`;
+        let message = '';
+        if (amount && !common.length) {
+            message = 'No common routing action available.';
+        } else if (amount > limit) {
+            message = `Select at most ${limit} documents to process at once.`;
+        }
         count.textContent = label(amount);
         toolbar.hidden = amount === 0;
         eligibility.textContent = message.trim();
@@ -85,10 +91,18 @@ if (controls) {
         error.hidden = !message;
     }
 
+    function updateConfirm() {
+        confirm.disabled = submitting || (submission?.action === 'forward' && !recipient.value);
+    }
+
+    recipient.addEventListener('change', updateConfirm);
+
     function setProcessing(processing) {
         submitting = processing;
         form.setAttribute('aria-busy', String(processing));
-        cancel.disabled = confirm.disabled = reason.readOnly = processing;
+        cancel.disabled = reason.readOnly = remarks.readOnly = processing;
+        destination.disabled = processing || submission?.action !== 'forward';
+        updateConfirm();
         idle.hidden = processing;
         busy.hidden = !processing;
     }
@@ -97,7 +111,8 @@ if (controls) {
         button.addEventListener('click', () => {
             const action = button.dataset.bulkAction;
             const selection = selected();
-            const verb = action === 'receive' ? 'Receive' : 'Decline';
+            if (!selection.length || selection.length > limit || !selection.every(box => allows(box, action))) return;
+            const verb = action[0].toUpperCase() + action.slice(1);
             submission = { endpoint: button.dataset.endpoint, action, selection };
             confirm.dataset.action = action;
             idle.textContent = `Confirm ${verb}`;
@@ -117,6 +132,11 @@ if (controls) {
             }));
             reason.required = action === 'decline';
             reason.closest('[data-bulk-reason]').hidden = !reason.required;
+            const showsRemarks = action === 'forward' || action === 'close';
+            remarks.closest('[data-bulk-remarks]').hidden = !showsRemarks;
+            remarks.labels[0].textContent = `${verb} remarks (optional)`;
+            destination.hidden = destination.disabled = action !== 'forward';
+            updateConfirm();
             setError();
             dialog.showModal();
             if (reason.required) reason.focus();
@@ -128,15 +148,16 @@ if (controls) {
         if (submitting) event.preventDefault();
     });
     dialog.addEventListener('close', () => {
+        submission = null;
+        form.reset();
+        department.dispatchEvent(new Event('change'));
         setProcessing(false);
         setError();
-        reason.value = '';
-        submission = null;
     });
 
     form.addEventListener('submit', async event => {
         event.preventDefault();
-        if (!submission || submitting) return;
+        if (!submission || confirm.disabled) return;
         const { endpoint, action, selection } = submission;
         setError();
         setProcessing(true);
@@ -144,6 +165,11 @@ if (controls) {
         try {
             const payload = { documents: selection.map(box => box.value) };
             if (action === 'decline') payload.reason = reason.value;
+            if (action === 'forward' || action === 'close') payload.remarks = remarks.value;
+            if (action === 'forward') {
+                payload.department_id = department.value;
+                payload.recipient_id = recipient.value;
+            }
             const response = await fetch(endpoint, {
                 method: 'POST',
                 headers: {
@@ -157,6 +183,7 @@ if (controls) {
             if (response.ok && result.redirect) {
                 const destination = new URL(result.redirect, location.href);
                 if (destination.origin !== location.origin) throw new Error('Unexpected redirect origin');
+                rememberListReturn(list.dataset.viewer, destination.href, window.scrollY);
                 redirecting = true;
                 location.replace(destination.href);
                 return;

@@ -41,7 +41,7 @@
         @if($action !== 'receive')
             @php
                 $field = $action === 'decline' ? 'reason' : 'remarks';
-                $required = $action === 'decline' || ($action === 'close' && !$route);
+                $required = $action === 'decline';
                 $id = "routing-$action-$field";
             @endphp
             <div>

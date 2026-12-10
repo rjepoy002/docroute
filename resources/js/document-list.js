@@ -12,11 +12,17 @@ function scrollKey(viewer, address) {
     return `docroute-list:${viewer}:${hash}`;
 }
 
+export function rememberListReturn(viewer, address, offset) {
+    const key = scrollKey(viewer, address);
+    try {
+        if (offset !== undefined) sessionStorage.setItem(key, String(offset));
+        sessionStorage.setItem('docroute-list-return', key);
+    } catch { /* Storage can be disabled. */ }
+}
+
 returnLinks.forEach(returnLink => returnLink.addEventListener('click', event => {
     if (!plainClick(event)) return;
-    try {
-        sessionStorage.setItem('docroute-list-return', scrollKey(returnLink.dataset.viewer, returnLink.href));
-    } catch { /* Storage can be disabled. */ }
+    rememberListReturn(returnLink.dataset.viewer, returnLink.href);
 }));
 
 if (list) {

@@ -29,24 +29,25 @@ class BulkDocumentRouting
             $id = $document->legacy_document_id ?? $document->id;
 
             if ($route) {
-                $receive = $actor->can('receive', $document);
-                $decline = $actor->can('decline', $document) && $actor->department_id
-                    && $route->sender->is_active && $route->sender->department?->is_active;
-                if (! $receive && ! $decline) {
-                    continue;
-                }
+                $actions = array_filter(['receive', 'decline', 'forward', 'close'], fn ($action) => $actor->can($action, $document));
+                $token = "$source:$id:route:{$route->id}";
+            } elseif (($projection = $document->routingProjection)
+                && ($association = $associations->get($projection->holder_id))) {
+                $actions = $projection->routingActions();
+                $token = "legacy:$id:projection:{$projection->version}:$association";
+            } else {
+                continue;
+            }
+
+            $actions = array_filter($actions, fn ($action) => match ($action) {
+                'decline' => ! $route || ($actor->department_id && $route->sender?->is_active && $route->sender->department?->is_active),
+                'forward' => $actor->can('create', Document::class),
+                default => true,
+            });
+            if ($actions) {
                 $selections[$document->id] = [
-                    'token' => "$source:$id:route:{$route->id}",
-                    'receive' => $receive,
-                    'decline' => $decline,
-                ];
-            } elseif (! $route && ($projection = $document->routingProjection)
-                && ($association = $associations->get($projection->holder_id))
-                && in_array('receive', $projection->routingActions(), true)) {
-                $selections[$document->id] = [
-                    'token' => "legacy:$id:projection:{$projection->version}:$association",
-                    'receive' => true,
-                    'decline' => true,
+                    'token' => $token,
+                    'actions' => array_values($actions),
                 ];
             }
         }
@@ -54,7 +55,7 @@ class BulkDocumentRouting
         return $selections;
     }
 
-    public function process(User $actor, string $action, array $tokens, ?string $reason): array
+    public function process(User $actor, string $action, array $tokens, array $data): array
     {
         $result = ['action' => $action, 'processed' => 0, 'skipped' => 0, 'failed' => 0, 'issues' => [], 'retry' => []];
 
@@ -69,10 +70,10 @@ class BulkDocumentRouting
 
                 if ($kind === 'projection') {
                     $this->workflow->continueHistorical($actor, $document, $action, [
-                        'version' => $assignment, 'association_id' => $parts[4], 'reason' => $reason,
-                    ]);
+                        'version' => $assignment, 'association_id' => $parts[4],
+                    ] + $data);
                 } else {
-                    $this->workflow->transition($actor, $document, $action, ['route_id' => $assignment, 'reason' => $reason]);
+                    $this->workflow->transition($actor, $document, $action, ['route_id' => $assignment] + $data);
                 }
                 $result['processed']++;
             } catch (Throwable $exception) {

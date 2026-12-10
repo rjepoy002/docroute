@@ -139,7 +139,7 @@ class DocumentWorkflow
                 $this->event($document, $next, $actor, 'forwarded', ['route_id' => $route->id], ['route_id' => $next->id], $remarks);
             } else {
                 $route->update(['status' => 'closed', 'closed_at' => now()]);
-                $this->event($document, $route, $actor, 'closed', remarks: $remarks);
+                $this->event($document, $route, $actor, 'closed', remarks: blank($remarks) ? null : $remarks);
             }
             $document->touch();
 
@@ -242,9 +242,10 @@ class DocumentWorkflow
                 $changes['native_route_id'] = $route->id;
             }
             $projection->update($changes);
+            $remarks = $data['reason'] ?? $data['remarks'] ?? null;
             $this->projectedEvent($document, $projection, $actor, match ($action) {
                 'receive' => 'received', 'decline' => 'declined', 'close' => 'closed', 'forward' => 'forwarded',
-            }, $route, $data['reason'] ?? $data['remarks'] ?? null, $history);
+            }, $route, $action === 'close' && blank($remarks) ? null : $remarks, $history);
             $document->touch();
         }, 3);
     }

@@ -38,8 +38,8 @@
                             <label class="inline-flex min-h-8 min-w-7 cursor-pointer items-center justify-center md:min-h-0 md:min-w-0">
                                 <span class="sr-only">Select {{ $document->tracking_number }}</span>
                                 <input type="checkbox" data-bulk-document value="{{ $selection['token'] }}" data-title="{{ $document->title }}" data-tracking="{{ $document->tracking_number }}"
-                                    @if($selection['receive']) data-can-receive @endif @if($selection['decline']) data-can-decline @endif
-                                    @if($bulkResult && $selection[$bulkResult['action']] && in_array($selection['token'], $bulkResult['retry'], true)) data-bulk-retry @endif
+                                    @foreach($selection['actions'] as $action) data-can-{{ $action }} @endforeach
+                                    @if($bulkResult && in_array($bulkResult['action'], $selection['actions'], true) && in_array($selection['token'], $bulkResult['retry'], true)) data-bulk-retry @endif
                                     disabled class="{{ $checkboxClass }}">
                             </label>
                         @endif

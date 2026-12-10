@@ -79,28 +79,7 @@
                     @endforeach
                 </select>
             </div>
-            <div data-recipient-picker class="min-w-0">
-                <label for="recipient_name" class="block text-sm font-medium">Recipient employee</label>
-                <input type="hidden" name="recipient_id" data-selected="{{ is_scalar(old('recipient_id')) ? old('recipient_id') : '' }}">
-                <div class="relative">
-                    <input id="recipient_name" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false"
-                           aria-controls="recipient-options" placeholder="Select recipient" autocomplete="off" required
-                           class="{{ $field }} pr-11 placeholder:text-slate-600 disabled:bg-slate-100" disabled>
-                    <button type="button" data-recipient-toggle tabindex="-1" aria-label="Toggle recipient options" aria-controls="recipient-options"
-                            class="absolute inset-y-0 right-0 grid w-11 place-items-center text-slate-600 disabled:text-slate-400" disabled>
-                        <x-docroute-icon name="chevron-right" class="h-4 w-4 rotate-90" />
-                    </button>
-                    <div data-recipient-popup hidden class="absolute inset-x-0 top-full z-20 mt-1 rounded-lg border border-slate-200 bg-white shadow-lg">
-                        <ul id="recipient-options" role="listbox" aria-label="Recipient employees" class="max-h-56 overflow-y-auto overscroll-contain py-1"></ul>
-                        <p data-recipient-empty role="status" hidden class="px-3 py-2 text-sm text-slate-600">No matching employees</p>
-                    </div>
-                </div>
-                <template data-recipient-options>
-                    @foreach($recipients as $recipient)
-                        <option value="{{ $recipient->id }}" data-department="{{ $recipient->department_id }}">{{ $recipient->name }}</option>
-                    @endforeach
-                </template>
-            </div>
+            @include('documents.recipient-picker', ['recipientField' => 'create-recipient', 'recipientClass' => $field, 'selectedRecipient' => old('recipient_id')])
         </div>
         <label class="block text-sm font-medium">Sending remarks <span class="font-normal text-slate-500">(optional)</span>
             <textarea name="remarks" rows="2" maxlength="5000" class="{{ $field }}">{{ old('remarks') }}</textarea>

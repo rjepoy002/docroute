@@ -52,9 +52,10 @@ class BulkDocumentRoutingTest extends TestCase
 
         $firstPage = $this->actingAs($this->recipient)->get(route('documents.incoming', ['per_page' => 10, 'sort' => 'activity']))->assertOk();
         $firstPage->assertSee('data-bulk-select-all', false)->assertSee('data-bulk-toolbar hidden', false)
-            ->assertSee($alreadyReceived->tracking_number)->assertDontSee($this->token($alreadyReceived))
+            ->assertSee($alreadyReceived->tracking_number)->assertSee($this->token($alreadyReceived))
+            ->assertViewHas('bulkSelections', fn ($selections) => $selections[$alreadyReceived->id]['actions'] === ['forward', 'close'])
             ->assertDontSee($this->token($offPage));
-        $this->assertSame(9, substr_count($firstPage->getContent(), 'data-bulk-document value='));
+        $this->assertSame(10, substr_count($firstPage->getContent(), 'data-bulk-document value='));
         $this->get(route('documents.incoming', ['per_page' => 10, 'page' => 2, 'sort' => 'activity']))
             ->assertOk()->assertSee($this->token($offPage));
         $this->assertNull($offPage->currentRoute->fresh()->seen_at);
@@ -133,6 +134,83 @@ class BulkDocumentRoutingTest extends TestCase
         $this->assertSame(1, $first->events()->where('event_type', 'declined')->count());
     }
 
+    public function test_bulk_forward_validates_the_destination_and_rechecks_each_assignment_before_routing(): void
+    {
+        $first = $this->send('Memo first');
+        $second = $this->send('Memo second');
+        $pending = $this->send('Pending memo');
+        $outsider = User::factory()->create(['department_id' => $this->recipient->department_id]);
+        $restricted = $this->send('Private received memo', $outsider);
+        $workflow = app(DocumentWorkflow::class);
+        foreach ([$first, $second, $restricted] as $document) {
+            $workflow->transition($document->id === $restricted->id ? $outsider : $this->recipient, $document, 'receive', [
+                'route_id' => $document->current_route_id,
+            ]);
+        }
+        $this->actingAs($this->recipient);
+        $selection = array_map($this->token(...), [$first, $second, $pending, $restricted]);
+        $otherDepartment = Department::create(['name' => 'Finance', 'code' => 'FIN']);
+        $endpoint = route('documents.bulk-forward');
+        $payload = [
+            'documents' => $selection, 'department_id' => $this->sender->department_id,
+            'recipient_id' => $this->sender->id, 'remarks' => 'Common forwarding remarks',
+        ];
+        $this->postJson($endpoint, ['department_id' => $otherDepartment->id] + $payload)
+            ->assertUnprocessable()->assertJsonValidationErrors('recipient_id');
+        $this->postJson($endpoint, ['recipient_id' => 99999] + $payload)
+            ->assertUnprocessable()->assertJsonValidationErrors('recipient_id');
+        $this->postJson($endpoint, ['remarks' => str_repeat('a', 5001)] + $payload)
+            ->assertUnprocessable()->assertJsonValidationErrors('remarks');
+
+        $this->postJson($endpoint, $payload)->assertOk()
+            ->assertSessionHas('document_bulk_result', fn ($result) => $result['processed'] === 2 && $result['skipped'] === 2);
+        $this->get(route('documents.incoming'))->assertOk()->assertSee('Bulk forward completed.')
+            ->assertDontSee($restricted->tracking_number)
+            ->assertViewHas('documentCounts', fn ($counts) => $counts['unseen'] === 1);
+        $this->postJson($endpoint, $payload)->assertOk()->assertSessionHas('document_bulk_result.skipped', 4);
+        $this->postJson(route('documents.bulk-close'), ['documents' => $selection])->assertOk()
+            ->assertSessionHas('document_bulk_result.skipped', 4);
+
+        foreach ([$first, $second] as $document) {
+            $this->assertSame('forwarded', $document->currentRoute->fresh()->status);
+            $this->assertSame($this->sender->id, $document->fresh()->currentRoute->to_user_id);
+            $this->assertSame(2, $document->routes()->count());
+            $this->assertSame($payload['remarks'], $document->events()->where('event_type', 'forwarded')->sole()->remarks);
+        }
+        $this->assertSame('pending', $pending->currentRoute->fresh()->status);
+        $this->assertSame('received', $restricted->currentRoute->fresh()->status);
+    }
+
+    public function test_bulk_close_uses_optional_native_remarks_and_a_closed_route_cannot_be_replayed_or_forwarded(): void
+    {
+        $first = $this->send('First closure');
+        $second = $this->send('Second closure');
+        foreach ([$first, $second] as $document) {
+            app(DocumentWorkflow::class)->transition($this->recipient, $document, 'receive', ['route_id' => $document->current_route_id]);
+        }
+        $documents = array_map($this->token(...), [$first, $second]);
+        $this->actingAs($this->recipient);
+        $endpoint = route('documents.bulk-close');
+        $this->postJson($endpoint, ['documents' => $documents, 'remarks' => str_repeat('a', 5001)])
+            ->assertUnprocessable()->assertJsonValidationErrors('remarks');
+        $this->postJson($endpoint, ['documents' => $documents, 'remarks' => null])->assertOk()
+            ->assertSessionHas('document_bulk_result.processed', 2);
+        $this->get(route('documents.incoming'))->assertOk()->assertSee('Bulk close completed.')
+            ->assertDontSee('data-bulk-document', false)->assertDontSee('data-incoming-unseen', false);
+        $this->postJson($endpoint, ['documents' => $documents])->assertOk()->assertSessionHas('document_bulk_result.skipped', 2);
+        $this->postJson(route('documents.bulk-forward'), [
+            'documents' => $documents, 'department_id' => $this->sender->department_id, 'recipient_id' => $this->sender->id,
+        ])->assertOk()->assertSessionHas('document_bulk_result.skipped', 2);
+        foreach ([$first, $second] as $document) {
+            $route = $document->currentRoute->fresh();
+            $this->assertSame('closed', $route->status);
+            $this->assertNotNull($route->closed_at);
+            $this->assertNull($route->seen_at);
+            $this->assertNull($document->events()->where('event_type', 'closed')->sole()->remarks);
+            $this->assertSame(1, $document->routes()->count());
+        }
+    }
+
     public function test_batch_validation_requires_auth_csrf_size_and_unique_typed_identifiers(): void
     {
         $document = $this->send('Memo');
@@ -179,7 +257,7 @@ class BulkDocumentRoutingTest extends TestCase
         $this->assertSame('received', $second->currentRoute->fresh()->status);
         $response = $this->get(route('documents.incoming'))->assertOk()
             ->assertSee('Processing failed.')->assertDontSee('Private simulated persistence failure')
-            ->assertSee($this->token($first))->assertDontSee($this->token($second));
+            ->assertSee($this->token($first))->assertSee($this->token($second));
         $this->assertSame(1, substr_count($response->getContent(), 'data-bulk-retry'));
     }
 }

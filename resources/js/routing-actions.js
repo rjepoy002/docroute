@@ -1,3 +1,5 @@
+import { initRecipientPicker } from './recipient-picker';
+
 const dialogs = document.querySelectorAll('[data-routing-dialog]');
 let activeDialog;
 let trigger;
@@ -21,7 +23,9 @@ function setSubmitting(dialog, busy) {
     if (busy) dialog.setAttribute('closedby', 'none');
     else dialog.removeAttribute('closedby');
     dialog.querySelector('[data-routing-form]').setAttribute('aria-busy', String(busy));
-    dialog.querySelectorAll('[data-routing-submit], [data-routing-cancel]').forEach(button => { button.disabled = busy; });
+    dialog.querySelectorAll('[data-routing-cancel]').forEach(button => { button.disabled = busy; });
+    const form = dialog.querySelector('[data-routing-form]');
+    form.querySelector('[data-routing-submit]').disabled = busy || (form.elements.recipient_id && !form.elements.recipient_id.value);
     dialog.querySelector('[data-routing-idle]').hidden = busy;
     dialog.querySelector('[data-routing-busy-label]').hidden = !busy;
 }
@@ -41,6 +45,13 @@ document.querySelectorAll('[data-routing-open]').forEach(button => {
 });
 
 dialogs.forEach(dialog => {
+    const form = dialog.querySelector('[data-routing-form]');
+    const recipient = form.elements.recipient_id;
+    if (recipient) {
+        const submit = form.querySelector('[data-routing-submit]');
+        recipient.addEventListener('change', () => { submit.disabled = submitting || !recipient.value; });
+        initRecipientPicker(form);
+    }
     dialog.querySelectorAll('[data-routing-cancel]').forEach(button => {
         button.addEventListener('click', () => { if (!submitting) dialog.close(); });
     });
@@ -59,9 +70,9 @@ dialogs.forEach(dialog => {
         trigger?.focus();
         trigger = null;
     });
-    dialog.querySelector('[data-routing-form]').addEventListener('submit', event => {
+    form.addEventListener('submit', event => {
         if (event.defaultPrevented) return;
-        if (submitting || activeDialog !== dialog || !dialog.open) {
+        if (submitting || activeDialog !== dialog || !dialog.open || (recipient && !recipient.value)) {
             event.preventDefault();
             return;
         }

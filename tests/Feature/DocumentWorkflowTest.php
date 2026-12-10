@@ -292,7 +292,7 @@ class DocumentWorkflowTest extends TestCase
         foreach (['receive', 'decline', 'forward', 'close'] as $action) {
             $this->act($this->recipient, $document, $action, ['reason' => 'Return', 'department_id' => $this->origin->id, 'recipient_id' => $this->next->id])->assertForbidden();
         }
-        $this->assertSame(1, $document->events()->where('event_type', 'closed')->count());
+        $this->assertSame('Completed review.', $document->events()->where('event_type', 'closed')->sole()->remarks);
         $this->assertSame(0, app(DocumentOverview::class)->forUser($this->recipient)['incoming']);
         $this->assertSame(1, app(DocumentOverview::class)->forUser($this->recipient)['completed']);
         $this->assertSame(1, app(DocumentOverview::class)->forUser($this->sender)['completed']);

@@ -1,9 +1,15 @@
 @php
     $bulkActionStyles = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
+    $bulkActions = [
+        'receive' => ['Received', 'double-check', 'bg-emerald-700 text-white hover:bg-emerald-800'],
+        'decline' => ['Declined', 'close', 'border border-red-600 text-red-800 hover:bg-red-50'],
+        'forward' => ['Forwarded', 'arrow-right-circle', 'bg-blue-700 text-white hover:bg-blue-800'],
+        'close' => ['Closed', 'completed', 'bg-slate-800 text-white hover:bg-slate-900'],
+    ];
     $bulkReturn = ['return_to' => request()->getRequestUri()];
 @endphp
 @if($bulkResult)
-    @php($verb = $bulkResult['action'] === 'receive' ? 'Received' : 'Declined')
+    @php($verb = $bulkActions[$bulkResult['action']][0])
     <section role="status" class="mb-4 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-800">
         <p class="font-semibold">Bulk {{ $bulkResult['action'] }} completed.</p>
         <dl class="mt-1 flex flex-wrap gap-x-4 gap-y-1">
@@ -30,8 +36,11 @@
                     <button type="button" data-bulk-clear class="{{ $bulkActionStyles }} text-slate-700 hover:bg-slate-100">Clear selection</button>
                 </div>
                 <div class="flex flex-wrap gap-2">
-                    <button type="button" data-bulk-action="receive" data-endpoint="{{ route('documents.bulk-receive', $bulkReturn) }}" aria-haspopup="dialog" aria-describedby="bulk-eligibility" class="{{ $bulkActionStyles }} bg-emerald-700 text-white hover:bg-emerald-800 focus-visible:outline-emerald-700"><x-docroute-icon name="double-check" class="h-4 w-4" /> Receive selected</button>
-                    <button type="button" data-bulk-action="decline" data-endpoint="{{ route('documents.bulk-decline', $bulkReturn) }}" aria-haspopup="dialog" aria-describedby="bulk-eligibility" class="{{ $bulkActionStyles }} border border-red-600 text-red-800 hover:bg-red-50 focus-visible:outline-red-700"><x-docroute-icon name="close" class="h-4 w-4" /> Decline selected</button>
+                    @foreach($bulkActions as $action => [, $icon, $styles])
+                        <div data-bulk-action-option hidden>
+                            <button type="button" data-bulk-action="{{ $action }}" data-endpoint="{{ route('documents.bulk-'.$action, $bulkReturn) }}" aria-haspopup="dialog" class="{{ $bulkActionStyles }} {{ $styles }}"><x-docroute-icon :name="$icon" class="h-4 w-4" /> {{ ucfirst($action) }} selected</button>
+                        </div>
+                    @endforeach
                 </div>
                 <p id="bulk-eligibility" role="status" hidden class="basis-full px-1 text-sm text-slate-700"></p>
             </div>
@@ -55,6 +64,26 @@
                     <p data-bulk-dialog-count class="mb-2 text-sm font-semibold"></p>
                     <ul data-bulk-preview class="max-h-44 divide-y divide-slate-200 overflow-y-auto text-sm"></ul>
                 </div>
+                <fieldset data-bulk-destination hidden disabled class="space-y-3">
+                    <div>
+                        <label for="bulk-department" class="block text-sm font-medium">Destination department</label>
+                        <select id="bulk-department" name="department_id" required class="mt-1 w-full rounded-lg border-slate-300">
+                            <option value="">Select department</option>
+                            @foreach($bulkDestinations['departments'] ?? [] as $department)
+                                <option value="{{ $department->id }}">{{ $department->display_name }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    @include('documents.recipient-picker', [
+                        'recipientField' => 'bulk-recipient',
+                        'recipientClass' => 'mt-1 w-full rounded-lg border-slate-300',
+                        'recipients' => $bulkDestinations['recipients'] ?? [],
+                    ])
+                </fieldset>
+                <div data-bulk-remarks hidden>
+                    <label for="bulk-remarks" class="block text-sm font-medium"></label>
+                    <textarea id="bulk-remarks" name="remarks" rows="3" maxlength="5000" aria-describedby="bulk-dialog-error" class="mt-1 w-full rounded-lg border-slate-300"></textarea>
+                </div>
                 <div data-bulk-reason hidden>
                     <label for="bulk-decline-reason" class="block text-sm font-medium">Decline reason (required)</label>
                     <textarea id="bulk-decline-reason" name="reason" rows="3" maxlength="5000" aria-describedby="bulk-dialog-error" class="mt-1 w-full rounded-lg border-slate-300"></textarea>
@@ -62,7 +91,7 @@
                 <p id="bulk-dialog-error" role="alert" hidden class="text-sm text-red-800"></p>
                 <div class="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">
                     <button type="button" data-bulk-cancel autofocus class="{{ $bulkActionStyles }} border border-slate-300 hover:bg-slate-50">Cancel</button>
-                    <button type="submit" data-bulk-confirm class="{{ $bulkActionStyles }} text-white focus-visible:outline-blue-700 data-[action=receive]:bg-emerald-700 data-[action=decline]:bg-red-700">
+                    <button type="submit" data-bulk-confirm class="{{ $bulkActionStyles }} text-white focus-visible:outline-blue-700 data-[action=receive]:bg-emerald-700 data-[action=decline]:bg-red-700 data-[action=forward]:bg-blue-700 data-[action=close]:bg-slate-800">
                         <span data-bulk-confirm-label></span>
                         <span data-bulk-busy role="status" hidden><span class="mr-1 inline-block h-3 w-3 rounded-full border-2 border-white border-r-transparent motion-safe:animate-spin" aria-hidden="true"></span>Processing&hellip;</span>
                     </button>

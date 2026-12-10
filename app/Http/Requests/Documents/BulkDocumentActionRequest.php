@@ -16,11 +16,17 @@ class BulkDocumentActionRequest extends FormRequest
     {
         $id = '[1-9][0-9]{0,17}';
 
+        $action = $this->route('action');
+
         return [
             'documents' => ['required', 'array', 'list', 'min:1', 'max:'.config('document-routing.bulk_max_documents')],
             'documents.*' => ['required', 'string', "regex:/\A(?:(?:native|legacy):$id:route:$id|legacy:$id:projection:$id:$id)\z/"],
-            'reason' => DocumentActionRequest::reasonRules($this->routeIs('documents.bulk-decline'), 'prohibited'),
-        ];
+            'reason' => DocumentActionRequest::reasonRules($action === 'decline', 'prohibited'),
+            'remarks' => [in_array($action, ['forward', 'close'], true) ? 'nullable' : 'prohibited', 'string', 'max:5000'],
+        ] + ($action === 'forward' ? SendDocumentRequest::destinationRules($this->integer('department_id')) : [
+            'department_id' => ['prohibited'],
+            'recipient_id' => ['prohibited'],
+        ]);
     }
 
     public function after(): array
@@ -29,7 +35,8 @@ class BulkDocumentActionRequest extends FormRequest
             if ($validator->errors()->isNotEmpty()) {
                 return;
             }
-            $identities = array_map(fn (string $item) => implode(':', array_slice(explode(':', $item), 0, 2)), $this->input('documents'));
+            $tokens = $this->input('documents');
+            $identities = array_map(fn (string $item) => implode(':', array_slice(explode(':', $item), 0, 2)), $tokens);
             if (count($identities) !== count(array_unique($identities))) {
                 $validator->errors()->add('documents', 'Select each document only once.');
             }

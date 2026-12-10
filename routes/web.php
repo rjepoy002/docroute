@@ -33,8 +33,9 @@ Route::middleware(['auth', 'verified', 'active', 'profile.complete', 'cache.head
     Route::get('unseen', [DocumentController::class, 'redirectUnseen'])->name('unseen');
     Route::get('create', [DocumentController::class, 'create'])->name('create');
     Route::post('/', [DocumentController::class, 'store'])->name('store');
-    Route::post('bulk-receive', [DocumentController::class, 'bulkAction'])->name('bulk-receive');
-    Route::post('bulk-decline', [DocumentController::class, 'bulkAction'])->name('bulk-decline');
+    foreach (['receive', 'decline', 'forward', 'close'] as $action) {
+        Route::post('bulk-'.$action, [DocumentController::class, 'bulkAction'])->defaults('action', $action)->name('bulk-'.$action);
+    }
     Route::get('{document}', [DocumentController::class, 'show'])->name('show');
     Route::get('{document}/attachments/{attachment}/preview', [DocumentAttachmentController::class, 'preview'])->whereUuid('attachment')->name('attachments.preview');
     Route::get('{document}/attachments/{attachment}/download', [DocumentAttachmentController::class, 'download'])->whereUuid('attachment')->name('attachments.download');

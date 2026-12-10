@@ -94,6 +94,15 @@ class DeploymentBasePathTest extends TestCase
         $this->mounted($host, $base, 'POST', '/documents/bulk-receive'.$return, ['documents' => [$token]], true)
             ->assertOk()->assertJsonPath('redirect', $absolute);
         $this->mounted($host, $base, 'GET', $page)->assertHeader('Location', $host.$base.'/documents/incoming'.$search.'&page=1');
+        $forward = $this->send($sender, $recipient);
+        $workflow = app(DocumentWorkflow::class);
+        $workflow->transition($recipient, $forward, 'receive', ['route_id' => $forward->current_route_id]);
+        $this->mounted($host, $base, 'POST', '/documents/bulk-forward'.$return, [
+            'documents' => ["native:{$forward->id}:route:{$forward->current_route_id}"],
+            'department_id' => $sender->department_id, 'recipient_id' => $sender->id,
+        ], true)->assertOk()->assertJsonPath('redirect', $absolute);
+        $this->mounted($host, $base, 'POST', '/documents/bulk-close'.$return, ['documents' => [$token]], true)
+            ->assertOk()->assertJsonPath('redirect', $absolute);
         $decline = $this->send($sender, $recipient);
         $this->mounted($host, $base, 'POST', '/documents/bulk-decline'.$return, [
             'documents' => ["native:{$decline->id}:route:{$decline->current_route_id}"], 'reason' => 'Please revise.',

@@ -111,12 +111,25 @@ class LegacyRoutingContinuationTest extends TestCase
         $this->assertDatabaseCount('document_routes', 1);
         $this->assertSame(2, app(DocumentOverview::class)->forUser($employee)['incoming']);
         $this->assertSame(0, app(DocumentOverview::class)->forUser($sender)['outgoing']);
-        $this->put("/documents/{$second->id}/historical/close", [
-            'version' => 1, 'association_id' => $association, 'remarks' => 'Completed after historical receipt',
-        ])->assertRedirect();
+        $this->get(route('documents.show', $second))->assertOk()
+            ->assertSee('Close remarks (optional)')->assertDontSee('Close remarks (required)');
+        $close = ['version' => 1, 'association_id' => $association];
+        $historicalClose = route('documents.historical.action', ['document' => $second, 'action' => 'close']);
+        $this->actingAs($sender)->putJson($historicalClose, $close)->assertForbidden();
+        $this->actingAs($employee)->putJson($historicalClose, $close + ['remarks' => ['invalid']])
+            ->assertUnprocessable()->assertJsonValidationErrors('remarks');
+        $this->putJson($historicalClose, $close + ['remarks' => str_repeat('a', 5001)])
+            ->assertUnprocessable()->assertJsonValidationErrors('remarks');
+        $this->put($historicalClose, $close)->assertRedirect();
+        $this->putJson($historicalClose, $close)->assertUnprocessable()->assertJsonValidationErrors('version');
+        $this->assertNull($second->events()->where('event_type', 'closed')->sole()->remarks);
         $this->assertSame(1, app(DocumentOverview::class)->forUser($employee)['completed']);
         $this->assertSame(1, app(DocumentOverview::class)->forUser($employee)['incoming']);
         $this->assertDatabaseCount('document_numbers', 0);
+        $route = $document->fresh()->currentRoute;
+        $this->put(route('documents.close', $document), ['route_id' => $route->id])->assertRedirect();
+        $this->assertNotNull($route->fresh()->closed_at);
+        $this->assertNull($document->events()->where('event_type', 'closed')->sole()->remarks);
     }
 
     public function test_receipt_without_a_linked_sender_and_forward_use_current_ownership_and_native_delivery(): void
@@ -165,7 +178,10 @@ class LegacyRoutingContinuationTest extends TestCase
         $employee = $this->employee();
         $sender = $this->employee();
         $id = $this->link($employee, 2);
-        $this->actingAs($employee)->put("/documents/{$document->id}/historical/decline", [
+        $this->actingAs($employee)->putJson("/documents/{$document->id}/historical/decline", [
+            'version' => 1, 'association_id' => $id,
+        ])->assertUnprocessable()->assertJsonValidationErrors('reason');
+        $this->put("/documents/{$document->id}/historical/decline", [
             'version' => 1, 'association_id' => $id, 'reason' => 'Returned to original sender',
         ])->assertRedirect('/documents/incoming');
         $this->assertDatabaseHas('legacy_routing_projections', ['document_id' => $document->id, 'state' => 'returned', 'holder_id' => 1, 'version' => 2]);
@@ -191,7 +207,10 @@ class LegacyRoutingContinuationTest extends TestCase
         $this->assertSame(0, $overview->forUser($sender)['incoming']);
         $this->assertDatabaseHas('legacy_routing_projections', ['document_id' => $document->id, 'state' => 'closed', 'holder_id' => null]);
         $this->assertDatabaseHas('legacy_documents', ['id' => 1, 'status' => 'open']);
-        $this->assertDatabaseHas('document_events', ['document_id' => $document->id, 'event_type' => 'closed', 'actor_id' => $sender->id]);
+        $event = $document->events()->where('event_type', 'closed')->sole();
+        $this->assertSame($sender->id, $event->actor_id);
+        $this->assertSame('Closed on return', $event->remarks);
+        $this->assertNotNull($event->created_at);
     }
 
     public function test_projected_modal_preserves_integrity_fields_and_decline_returns_to_origin(): void
@@ -239,7 +258,8 @@ class LegacyRoutingContinuationTest extends TestCase
 
         $this->actingAs($employee)->get(route('documents.incoming'))->assertOk()
             ->assertSee($nativeToken)->assertSee($legacyToken)
-            ->assertSee($unsupported->tracking_number)->assertDontSee($unsupportedToken);
+            ->assertSee($unsupported->tracking_number)->assertSee($unsupportedToken)
+            ->assertViewHas('bulkSelections', fn ($selections) => $selections[$unsupported->id]['actions'] === ['forward', 'close']);
         $this->postJson(route('documents.bulk-receive'), [
             'documents' => [$nativeToken, $legacyToken, $unsupportedToken],
         ])->assertOk()->assertSessionHas('document_bulk_result', fn ($result) => $result['processed'] === 2 && $result['skipped'] === 1);
@@ -259,6 +279,32 @@ class LegacyRoutingContinuationTest extends TestCase
         ])->assertOk()->assertSessionHas('document_bulk_result.processed', 1);
         $this->assertSame('returned', $decline->routingProjection()->firstOrFail()->state);
         $this->assertSame($reason, $decline->events()->where('event_type', 'declined')->sole()->remarks);
+        $projectedToken = "legacy:{$receive->legacy_document_id}:projection:2:$association";
+        $this->postJson(route('documents.bulk-forward'), [
+            'documents' => [$nativeToken, $projectedToken],
+            'department_id' => $sender->department_id, 'recipient_id' => $sender->id, 'remarks' => 'Route both copies',
+        ])->assertOk()->assertSessionHas('document_bulk_result.processed', 2);
+        $this->assertSame('consumed', $receive->routingProjection()->firstOrFail()->state);
+        $this->assertSame('continued', $receive->fresh()->legacy_state);
+        $this->assertSame($sender->id, $receive->fresh()->currentRoute->to_user_id);
+        $this->assertSame('Route both copies', $receive->events()->where('event_type', 'forwarded')->sole()->remarks);
+
+        $forwardedRoute = $native->fresh()->currentRoute;
+        app(DocumentWorkflow::class)->transition($sender, $native, 'receive', ['route_id' => $forwardedRoute->id]);
+        $mixedClose = [
+            "native:{$native->id}:route:{$forwardedRoute->id}",
+            "legacy:{$decline->legacy_document_id}:projection:2:".$this->link($sender, 1),
+        ];
+        $this->actingAs($sender)->postJson(route('documents.bulk-close'), ['documents' => $mixedClose])
+            ->assertOk()->assertSessionHas('document_bulk_result.processed', 2);
+        $this->assertNull($native->events()->where('event_type', 'closed')->sole()->remarks);
+        $this->assertNull($decline->events()->where('event_type', 'closed')->sole()->remarks);
+
+        $this->actingAs($employee)->postJson(route('documents.bulk-close'), [
+            'documents' => [$unsupportedToken], 'remarks' => " \t\n ",
+        ])->assertOk()->assertSessionHas('document_bulk_result.processed', 1);
+        $this->assertSame('closed', $unsupported->routingProjection()->firstOrFail()->state);
+        $this->assertNull($unsupported->events()->where('event_type', 'closed')->sole()->remarks);
         $this->assertEquals($snapshot, DB::table('legacy_document_logs')->orderBy('id')->get()->toArray());
         $this->assertEquals($archive, DB::table('legacy_documents')->orderBy('id')->get()->toArray());
     }

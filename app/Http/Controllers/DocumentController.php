@@ -121,12 +121,16 @@ class DocumentController extends Controller
         $bulkIssues = empty($bulkResult['issues']) ? collect() : Document::visibleTo($user)
             ->whereKey(array_keys($bulkResult['issues']))->pluck('tracking_number', 'id');
 
+        $bulkSelections = $incoming ? $bulk->selections($user, $documents) : [];
+        $hasBulkForward = collect($bulkSelections)->contains(fn (array $selection) => in_array('forward', $selection['actions'], true));
+
         return view('documents.index', [
             'documents' => $documents, 'filters' => $filters, 'sort' => $sort, 'pageSize' => $pageSize,
             'documentCounts' => $documentCounts, 'unseenIds' => array_fill_keys($unseenIds, true),
             'departments' => Department::orderBy('name')->get(['id', 'code', 'name']), 'folder' => $folder,
-            'bulkSelections' => $incoming ? $bulk->selections($user, $documents) : [],
+            'bulkSelections' => $bulkSelections,
             'bulkResult' => $bulkResult, 'bulkIssues' => $bulkIssues,
+            'bulkDestinations' => $hasBulkForward ? $this->destinations() : null,
         ]);
     }
 
@@ -230,7 +234,7 @@ class DocumentController extends Controller
         $data = $request->validate([
             'version' => ['required', 'integer', 'min:1'],
             'association_id' => ['required', 'integer', 'min:1'],
-            'remarks' => [$action === 'close' ? 'required' : 'nullable', 'string', 'max:5000'],
+            'remarks' => ['nullable', 'string', 'max:5000'],
             'reason' => DocumentActionRequest::reasonRules($action === 'decline', 'prohibited'),
             'title' => [$action === 'forward' ? 'nullable' : 'prohibited', 'string', 'max:255'],
             'recipient_id' => [$action === 'forward' ? 'required' : 'prohibited', 'integer', 'min:1'],
@@ -259,8 +263,7 @@ class DocumentController extends Controller
     public function bulkAction(BulkDocumentActionRequest $request, BulkDocumentRouting $bulk): JsonResponse|RedirectResponse
     {
         $data = $request->validated();
-        $action = $request->routeIs('documents.bulk-receive') ? 'receive' : 'decline';
-        $result = $bulk->process($request->user(), $action, $data['documents'], $data['reason'] ?? null);
+        $result = $bulk->process($request->user(), $request->route('action'), $data['documents'], $data);
         $return = $this->listReturn($request);
         $url = ($return['category'] ?? null) === 'incoming' ? $return['url'] : route('documents.incoming');
         $request->session()->flash('document_bulk_result', $result);
